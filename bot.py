@@ -474,6 +474,46 @@ def asegurar_esquema_monitor():
             )
 
 
+def aplicar_alta_inicial_de_paises():
+    """Apply the approved country additions once, without changing later choices."""
+    with conectar_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS monitor_data_migrations (
+                    migration_key TEXT PRIMARY KEY
+                )
+                """
+            )
+            cur.execute(
+                """
+                INSERT INTO monitor_data_migrations (migration_key)
+                VALUES (%s)
+                ON CONFLICT (migration_key) DO NOTHING
+                RETURNING migration_key
+                """,
+                ("20261203_enable_egypt_chile_brazil",),
+            )
+            if cur.fetchone() is None:
+                return
+
+            cur.execute(
+                """
+                INSERT INTO monitored_countries (
+                    erepublik_country_id, name, telegram_command, active
+                )
+                VALUES (%s, %s, %s, TRUE), (%s, %s, %s, TRUE), (%s, %s, %s, TRUE)
+                ON CONFLICT (erepublik_country_id) DO UPDATE
+                SET name = EXCLUDED.name,
+                    active = TRUE,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (165, "Egypt", "egypt", 64, "Chile", "chile", 9, "Brazil", "brazil"),
+            )
+
+    print("Country migration committed: Egypt, Chile, Brazil", flush=True)
+
+
 def es_admin(update: Update, monitor_id=None):
     if not update.effective_user:
         return False
@@ -3070,6 +3110,7 @@ def main():
 
     monitor = obtener_monitor_actual()
     asegurar_esquema_monitor()
+    aplicar_alta_inicial_de_paises()
 
     app = (
         Application
