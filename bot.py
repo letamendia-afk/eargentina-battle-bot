@@ -23,6 +23,7 @@ DEFAULT_MONITOR_INTERVAL_SECONDS = 300
 LEGACY_DEFAULT_MONITOR_INTERVAL_SECONDS = 60
 MIN_MONITOR_INTERVAL_SECONDS = 30
 MAX_MONITOR_INTERVAL_SECONDS = 3600
+MONITOR_CONFIG_REFRESH_SECONDS = 30
 GENERAL_SCORE_ALERT_THRESHOLDS = (50, 100, 130)
 BATTLE_WINNING_SCORE = 150
 GENERAL_SCORE_ERROR_MARKER = "🔴"
@@ -654,26 +655,42 @@ def guardar_setting(monitor_id, key, value):
             )
 
 
+def buscar_conflicto_destino(cur, monitor_id, chat_id):
+    cur.execute(
+        """
+        SELECT m.name
+        FROM monitored_countries m
+        LEFT JOIN country_settings s
+          ON s.monitored_country_id = m.id AND s.setting_key = 'alert_chat_id'
+        WHERE m.active = TRUE AND m.id <> %s AND (
+            s.setting_value = %s OR (
+                m.erepublik_country_id = 27
+                AND NULLIF(s.setting_value, '') IS NULL
+                AND (
+                    SELECT a.telegram_user_id::text
+                    FROM country_admins a
+                    WHERE a.monitored_country_id = m.id AND a.active = TRUE
+                    ORDER BY a.id LIMIT 1
+                ) = %s
+            )
+        )
+        ORDER BY m.id LIMIT 1
+        """,
+        (monitor_id, str(chat_id), str(chat_id)),
+    )
+    row = cur.fetchone()
+    return str(row[0]) if row else None
+
+
 def configurar_destino_monitor(monitor_id, chat_id):
     """Save explicit routing and enable the monitor in one transaction."""
     chat_id = str(int(chat_id))
     with conectar_db() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (27300964,))
-            cur.execute(
-                """
-                SELECT m.name
-                FROM country_settings s
-                JOIN monitored_countries m ON m.id = s.monitored_country_id
-                WHERE s.setting_key = 'alert_chat_id' AND s.setting_value = %s
-                  AND m.active = TRUE AND m.id <> %s
-                ORDER BY m.id LIMIT 1
-                """,
-                (chat_id, monitor_id),
-            )
-            conflicto = cur.fetchone()
+            conflicto = buscar_conflicto_destino(cur, monitor_id, chat_id)
             if conflicto:
-                return str(conflicto[0])
+                return conflicto
             cur.execute(
                 """
                 INSERT INTO country_settings (monitored_country_id, setting_key, setting_value)
@@ -686,6 +703,18 @@ def configurar_destino_monitor(monitor_id, chat_id):
     return None
 
 
+def obtener_config_envio(monitor_id):
+    config = obtener_config_monitor(monitor_id)
+    chat_id = config["chat_id"]
+    config["conflicto_destino"] = None
+    # Preserve the legacy Argentina destination if old data contains a collision.
+    if chat_id and config["enabled"] and config["monitor"]["erepublik_country_id"] != 27:
+        with conectar_db() as conn:
+            with conn.cursor() as cur:
+                config["conflicto_destino"] = buscar_conflicto_destino(cur, monitor_id, chat_id)
+    return config
+
+
 def obtener_config_monitor(monitor_id=None):
     monitor = (
         obtener_monitor_por_id(monitor_id)
@@ -696,19 +725,23 @@ def obtener_config_monitor(monitor_id=None):
     if monitor is None:
         raise ValueError("No se encontró el país monitoreado")
 
-    enabled = valor_bool(
-        obtener_setting(monitor["id"], "alerts_enabled", "true"),
-        default=True,
-    )
+    with conectar_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT setting_key, setting_value FROM country_settings
+                WHERE monitored_country_id = %s AND setting_key IN (
+                    'alerts_enabled', 'monitor_interval_seconds', 'alert_chat_id',
+                    'last_monitor_check', 'last_monitor_error'
+                )
+                """,
+                (monitor["id"],),
+            )
+            settings = dict(cur.fetchall())
+    enabled = valor_bool(settings.get("alerts_enabled", "true"), default=True)
 
     try:
-        interval = int(
-            obtener_setting(
-                monitor["id"],
-                "monitor_interval_seconds",
-                str(DEFAULT_MONITOR_INTERVAL_SECONDS),
-            )
-        )
+        interval = int(settings.get("monitor_interval_seconds", DEFAULT_MONITOR_INTERVAL_SECONDS))
     except (TypeError, ValueError):
         interval = DEFAULT_MONITOR_INTERVAL_SECONDS
 
@@ -717,7 +750,7 @@ def obtener_config_monitor(monitor_id=None):
         min(MAX_MONITOR_INTERVAL_SECONDS, interval),
     )
 
-    chat_raw = obtener_setting(monitor["id"], "alert_chat_id")
+    chat_raw = settings.get("alert_chat_id")
     chat_id = None
     destino_heredado = False
     if chat_raw:
@@ -736,8 +769,8 @@ def obtener_config_monitor(monitor_id=None):
         "interval": interval,
         "chat_id": chat_id,
         "destino_heredado": destino_heredado,
-        "last_check": obtener_setting(monitor["id"], "last_monitor_check"),
-        "last_error": obtener_setting(monitor["id"], "last_monitor_error"),
+        "last_check": settings.get("last_monitor_check"),
+        "last_error": settings.get("last_monitor_error"),
     }
 
 
@@ -1951,19 +1984,20 @@ async def guardar_estado_monitor(monitor_id, key, value):
         print("Error guardando estado del monitor:", monitor_id, key, type(error).__name__, flush=True)
 
 
-async def enviar_reportes_monitor(application, config, resultado, destinos):
+async def enviar_reportes_monitor(application, config, resultado):
     monitor = config["monitor"]
     monitor_id = monitor["id"]
     chat_id = config["chat_id"]
     if not chat_id:
+        print("Monitor revisado sin destino:", monitor["name"], flush=True)
         return
 
-    otros = destinos.get(chat_id, [])
-    if len(otros) > 1 and monitor["erepublik_country_id"] != 27:
+    if config["conflicto_destino"]:
         await guardar_estado_monitor(
             monitor_id, "last_delivery_error",
-            f"{chat_id} Destino compartido; configurá otro chat con /alertas on.",
+            f"{chat_id} Destino compartido con {config['conflicto_destino']}; configurá otro chat.",
         )
+        print("Monitor revisado con destino compartido:", monitor["name"], flush=True)
         return
 
     errores_envio = []
@@ -1971,9 +2005,11 @@ async def enviar_reportes_monitor(application, config, resultado, destinos):
         reporte = formatear_reporte_monitor(
             monitor, resultado["battles"], resultado["rules"], resultado["one_time_orders"]
         )
-        await application.bot.send_message(
-            chat_id=chat_id, text=reporte, parse_mode="HTML", disable_web_page_preview=True
-        )
+        for parte in dividir_texto_por_limite(reporte):
+            await application.bot.send_message(
+                chat_id=chat_id, text=parte, parse_mode="HTML", disable_web_page_preview=True
+            )
+        print("Reporte automático entregado:", monitor["name"], flush=True)
         await guardar_estado_monitor(
             monitor_id, "last_report_sent",
             f"{chat_id} {datetime.now(timezone.utc).isoformat()}",
@@ -1996,77 +2032,82 @@ async def enviar_reportes_monitor(application, config, resultado, destinos):
     await guardar_estado_monitor(monitor_id, "last_delivery_error", error_envio)
 
 
-async def monitor_loop(application: Application):
-    await asyncio.sleep(5)
+async def monitor_pais_loop(application: Application, monitor):
+    """Run one country's checks and deliveries independently of all others."""
+    monitor_id = monitor["id"]
+    try:
+        await asyncio.to_thread(normalizar_intervalo_monitor, monitor_id)
+    except Exception as error:
+        print("Error inicializando monitor:", monitor["name"], type(error).__name__, flush=True)
+        await guardar_estado_monitor(monitor_id, "last_monitor_error", f"Inicio: {type(error).__name__}")
     while True:
-        intervalo = DEFAULT_MONITOR_INTERVAL_SECONDS
+        espera = MONITOR_CONFIG_REFRESH_SECONDS
+        fase = "Configuración"
         try:
-            monitores = await asyncio.to_thread(obtener_monitores_activos)
-            configs = []
-            for monitor in monitores:
-                try:
-                    configs.append(await asyncio.to_thread(obtener_config_monitor, monitor["id"]))
-                except Exception as error:
-                    print("Error leyendo configuración:", monitor["name"], type(error).__name__, flush=True)
-                    await guardar_estado_monitor(
-                        monitor["id"], "last_monitor_error", f"Configuración: {type(error).__name__}"
-                    )
-
-            intervalo = min(
-                (c["interval"] for c in configs if c["enabled"]),
-                default=DEFAULT_MONITOR_INTERVAL_SECONDS,
-            )
-            destinos = {}
-            for config in configs:
-                if config["chat_id"]:
-                    destinos.setdefault(config["chat_id"], []).append(config["monitor"]["id"])
-
+            config = await asyncio.to_thread(obtener_config_monitor, monitor_id)
             ahora = datetime.now(timezone.utc)
-            for config in configs:
-                monitor = config["monitor"]
-                try:
-                    if not monitor_debe_evaluarse(config, ahora):
-                        continue
-                    resultado = await asyncio.to_thread(evaluar_monitor_sync, monitor["id"])
-                    if not resultado["checked"]:
-                        continue
-                    config_actual = resultado["config"]
-                    if config_actual["chat_id"] != config["chat_id"]:
-                        continue  # Rebuild routing before posting to a newly changed destination.
-                    await enviar_reportes_monitor(application, config_actual, resultado, destinos)
-                except Exception as error:
-                    print("Error evaluando monitor:", monitor["name"], type(error).__name__, flush=True)
-                    await guardar_estado_monitor(
-                        monitor["id"], "last_monitor_error", type(error).__name__
-                    )
-        except asyncio.CancelledError:
-            raise
+            if monitor_debe_evaluarse(config, ahora):
+                fase = "Revisión"
+                resultado = await asyncio.to_thread(evaluar_monitor_sync, monitor_id)
+                if resultado["checked"]:
+                    fase = "Destino"
+                    config_envio = await asyncio.to_thread(obtener_config_envio, monitor_id)
+                    if config_envio["enabled"] and config_envio["chat_id"] == resultado["config"]["chat_id"]:
+                        await enviar_reportes_monitor(application, config_envio, resultado)
+            elif config["enabled"]:
+                ultimo = parsear_timestamp_utc(config["last_check"])
+                restante = config["interval"] - (ahora - ultimo).total_seconds()
+                espera = min(espera, max(1, restante))
         except Exception as error:
-            print("Error leyendo países del monitor:", type(error).__name__, flush=True)
+            print("Error del monitor:", monitor["name"], fase, type(error).__name__, flush=True)
+            if fase == "Destino" and resultado["config"]["chat_id"]:
+                chat_id = resultado["config"]["chat_id"]
+                await guardar_estado_monitor(
+                    monitor_id, "last_delivery_error", f"{chat_id} Destino: {type(error).__name__}"
+                )
+            else:
+                await guardar_estado_monitor(
+                    monitor_id, "last_monitor_error", f"{fase}: {type(error).__name__}"
+                )
+        await asyncio.sleep(espera)
 
-        await asyncio.sleep(intervalo)
+
+async def monitor_loop(application: Application):
+    tareas = {}
+    try:
+        while True:
+            try:
+                activos = {
+                    monitor["id"]: monitor
+                    for monitor in await asyncio.to_thread(obtener_monitores_activos)
+                }
+            except Exception as error:
+                # Existing workers keep running if discovery temporarily fails.
+                print("Error leyendo países del monitor:", type(error).__name__, flush=True)
+            else:
+                for monitor_id, tarea in list(tareas.items()):
+                    if monitor_id not in activos or tarea.done():
+                        tarea.cancel()
+                        await asyncio.gather(tarea, return_exceptions=True)
+                        del tareas[monitor_id]
+                for monitor_id, monitor in activos.items():
+                    if monitor_id not in tareas:
+                        tareas[monitor_id] = asyncio.create_task(monitor_pais_loop(application, monitor))
+                        print("Monitor independiente iniciado:", monitor["name"], flush=True)
+            await asyncio.sleep(MONITOR_CONFIG_REFRESH_SECONDS)
+    finally:
+        for tarea in tareas.values():
+            tarea.cancel()
+        await asyncio.gather(*tareas.values(), return_exceptions=True)
 
 
 async def post_init(application: Application):
     await asyncio.to_thread(asegurar_esquema_monitor)
-    try:
-        monitores = await asyncio.to_thread(obtener_monitores_activos)
-    except Exception as error:
-        print("Error leyendo países al iniciar:", type(error).__name__, flush=True)
-        monitores = []
-    for monitor in monitores:
-        try:
-            await asyncio.to_thread(normalizar_intervalo_monitor, monitor["id"])
-        except Exception as error:
-            print("Error inicializando monitor:", monitor["name"], type(error).__name__, flush=True)
-            await guardar_estado_monitor(
-                monitor["id"], "last_monitor_error", f"Inicio: {type(error).__name__}"
-            )
     application.bot_data["monitor_task"] = asyncio.create_task(monitor_loop(application))
 
 
 async def post_shutdown(application: Application):
-    task = application.bot_data.get("monitor_task")
+    task = application.bot_data.pop("monitor_task", None)
     if task:
         task.cancel()
         try:
@@ -2812,7 +2853,7 @@ async def monitor_status(
 ):
     try:
         monitor = resolver_monitor_contexto(update)
-        config = obtener_config_monitor(monitor["id"])
+        config = await asyncio.to_thread(obtener_config_envio, monitor["id"])
         last_check = config["last_check"] or "todavía sin revisión"
         last_error = config["last_error"] or "ninguno"
         chat_id = config["chat_id"]
@@ -2826,6 +2867,10 @@ async def monitor_status(
         error_envio = entrega_error[len(prefijo):] if entrega_error.startswith(prefijo) else "ninguno"
         if not chat_id:
             error_envio = "sin destino; no se programan envíos"
+        elif config["conflicto_destino"]:
+            error_envio = f"destino compartido con {config['conflicto_destino']}; envío bloqueado"
+        elif update.effective_chat and chat_id != update.effective_chat.id:
+            destino += " (otro chat)"
 
         await update.message.reply_text(
             "📡 MONITOR AUTOMÁTICO\n\n"
@@ -3146,6 +3191,7 @@ def main():
         .builder()
         .token(token.strip())
         .post_init(post_init)
+        .post_stop(post_shutdown)
         .post_shutdown(post_shutdown)
         .build()
     )
