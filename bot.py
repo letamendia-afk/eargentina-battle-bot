@@ -515,31 +515,19 @@ def aplicar_alta_inicial_de_paises():
     print("Country migration committed: Egypt, Chile, Brazil", flush=True)
 
 
+def obtener_id_dueno():
+    raw = os.getenv("BOT_OWNER_TELEGRAM_ID", "").strip()
+    if not re.fullmatch(r"[1-9][0-9]{0,15}", raw) or int(raw) >= 2**52:
+        return None
+    return int(raw)
+
+
 def es_admin(update: Update, monitor_id=None):
-    if not update.effective_user:
-        return False
-
-    monitor = (
-        obtener_monitor_por_id(monitor_id)
-        if monitor_id is not None
-        else resolver_monitor_contexto(update)
-    )
-    user_id = int(update.effective_user.id)
-
-    with conectar_db() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT 1
-                FROM country_admins
-                WHERE monitored_country_id = %s
-                  AND telegram_user_id = %s
-                  AND active = TRUE
-                LIMIT 1
-                """,
-                (monitor["id"], user_id),
-            )
-            return cur.fetchone() is not None
+    # Telegram authenticates effective_user. Group administrator roles and
+    # legacy country_admins rows never grant privileges in this installation.
+    dueno = obtener_id_dueno()
+    usuario = update.effective_user
+    return dueno is not None and usuario is not None and usuario.id == dueno
 
 
 def obtener_admin_chat_default(monitor_id):
@@ -662,21 +650,23 @@ def buscar_conflicto_destino(cur, monitor_id, chat_id):
         FROM monitored_countries m
         LEFT JOIN country_settings s
           ON s.monitored_country_id = m.id AND s.setting_key = 'alert_chat_id'
+        LEFT JOIN country_settings a
+          ON a.monitored_country_id = m.id AND a.setting_key = 'group_access'
         WHERE m.active = TRUE AND m.id <> %s AND (
-            s.setting_value = %s OR (
+            (
+                s.setting_value = %s
+                AND COALESCE(a.setting_value, CASE WHEN m.erepublik_country_id = 27
+                                                   THEN 'allowed' ELSE 'blocked' END) = 'allowed'
+            ) OR (
                 m.erepublik_country_id = 27
+                AND a.setting_value IS NULL
                 AND NULLIF(s.setting_value, '') IS NULL
-                AND (
-                    SELECT a.telegram_user_id::text
-                    FROM country_admins a
-                    WHERE a.monitored_country_id = m.id AND a.active = TRUE
-                    ORDER BY a.id LIMIT 1
-                ) = %s
+                AND %s::text = %s::text
             )
         )
         ORDER BY m.id LIMIT 1
         """,
-        (monitor_id, str(chat_id), str(chat_id)),
+        (monitor_id, str(chat_id), chat_id, obtener_id_dueno()),
     )
     row = cur.fetchone()
     return str(row[0]) if row else None
@@ -694,13 +684,53 @@ def configurar_destino_monitor(monitor_id, chat_id):
             cur.execute(
                 """
                 INSERT INTO country_settings (monitored_country_id, setting_key, setting_value)
-                VALUES (%s, 'alert_chat_id', %s), (%s, 'alerts_enabled', 'true')
+                VALUES (%s, 'alert_chat_id', %s), (%s, 'alerts_enabled', 'true'),
+                       (%s, 'group_access', 'allowed')
                 ON CONFLICT (monitored_country_id, setting_key) DO UPDATE
                 SET setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP
                 """,
-                (monitor_id, chat_id, monitor_id),
+                (monitor_id, chat_id, monitor_id, monitor_id),
             )
     return None
+
+
+def revocar_destino_monitor(monitor_id):
+    with conectar_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (27300964,))
+            cur.execute(
+                """
+                INSERT INTO country_settings (monitored_country_id, setting_key, setting_value)
+                VALUES (%s, 'alert_chat_id', ''), (%s, 'alerts_enabled', 'false'),
+                       (%s, 'group_access', 'blocked')
+                ON CONFLICT (monitored_country_id, setting_key) DO UPDATE
+                SET setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP
+                """,
+                (monitor_id, monitor_id, monitor_id),
+            )
+
+
+def obtener_monitor_autorizado_chat(chat_id):
+    with conectar_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT m.id, m.erepublik_country_id, m.name, m.telegram_command
+                FROM monitored_countries m
+                JOIN country_settings s
+                  ON s.monitored_country_id = m.id AND s.setting_key = 'alert_chat_id'
+                LEFT JOIN country_settings a
+                  ON a.monitored_country_id = m.id AND a.setting_key = 'group_access'
+                WHERE m.active = TRUE AND s.setting_value = %s
+                  AND COALESCE(a.setting_value, CASE WHEN m.erepublik_country_id = 27
+                                                     THEN 'allowed' ELSE 'blocked' END) = 'allowed'
+                ORDER BY (m.erepublik_country_id = 27) DESC, m.id
+                LIMIT 1
+                """,
+                (str(chat_id),),
+            )
+            row = cur.fetchone()
+    return fila_a_monitor(row) if row else None
 
 
 def obtener_config_envio(monitor_id):
@@ -732,7 +762,7 @@ def obtener_config_monitor(monitor_id=None):
                 SELECT setting_key, setting_value FROM country_settings
                 WHERE monitored_country_id = %s AND setting_key IN (
                     'alerts_enabled', 'monitor_interval_seconds', 'alert_chat_id',
-                    'last_monitor_check', 'last_monitor_error'
+                    'last_monitor_check', 'last_monitor_error', 'group_access'
                 )
                 """,
                 (monitor["id"],),
@@ -753,14 +783,17 @@ def obtener_config_monitor(monitor_id=None):
     chat_raw = settings.get("alert_chat_id")
     chat_id = None
     destino_heredado = False
-    if chat_raw:
+    acceso = settings.get(
+        "group_access", "allowed" if monitor["erepublik_country_id"] == 27 else "blocked"
+    )
+    if chat_raw and acceso == "allowed":
         try:
             chat_id = int(chat_raw) or None
         except (TypeError, ValueError):
             pass
-    elif monitor["erepublik_country_id"] == 27:
-        # Keep Argentina's pre-existing fallback; never infer destinations for other countries.
-        chat_id = obtener_admin_chat_default(monitor["id"])
+    elif not chat_raw and "group_access" not in settings and monitor["erepublik_country_id"] == 27:
+        # The only allowed legacy fallback is a direct message to the owner.
+        chat_id = obtener_id_dueno()
         destino_heredado = chat_id is not None
 
     return {
@@ -2594,7 +2627,7 @@ async def start(
         "/ordenes - Órdenes actuales\n"
         "/difundir - Texto listo para difundir\n"
         "/monitor - Estado del monitor automático\n"
-        "/alertas on|off - Activar/desactivar alertas\n"
+        "/alertas on|off|revocar - Autorizar, pausar o retirar acceso\n"
         "/intervalo N - Segundos entre revisiones\n"
         "/id - Ver IDs de Telegram\n"
         "/estado - Estado del bot"
@@ -2636,6 +2669,7 @@ async def mostrar_batallas(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     monitor_id=None,
+    solo_lectura=False,
 ):
     try:
         monitor = (
@@ -2649,10 +2683,11 @@ async def mostrar_batallas(
             data,
             monitor["erepublik_country_id"],
         )
-        limpiar_ordenes_unicas(
-            monitor["id"],
-            [item["battle_id"] for item in batallas],
-        )
+        if not solo_lectura:
+            limpiar_ordenes_unicas(
+                monitor["id"],
+                [item["battle_id"] for item in batallas],
+            )
         ordenes_unicas = obtener_ordenes_unicas(monitor["id"])
 
         if not batallas:
@@ -2909,15 +2944,16 @@ async def alertas(
             )
             return
 
-        if not context.args or context.args[0].lower() not in {"on", "off"}:
+        accion = context.args[0].lower() if context.args else ""
+        if accion not in {"on", "off", "revocar"}:
             await update.message.reply_text(
-                "Uso:\n/alertas on\n/alertas off"
+                "Uso:\n/alertas on (autoriza este chat y envía reportes)"
+                "\n/alertas off (pausa reportes, mantiene las consultas)"
+                "\n/alertas revocar (quita las consultas y los reportes del grupo de este país)"
             )
             return
 
-        activar = context.args[0].lower() == "on"
-
-        if activar:
+        if accion == "on":
             if not update.effective_chat:
                 await update.message.reply_text("Abrí el chat de destino antes de activar las alertas.")
                 return
@@ -2931,8 +2967,11 @@ async def alertas(
                 )
                 return
             await update.message.reply_text(
-                f"✅ Alertas automáticas de {monitor['name']} configuradas para este chat."
+                f"✅ Este chat queda autorizado para las consultas y alertas de {monitor['name']}."
             )
+        elif accion == "revocar":
+            await asyncio.to_thread(revocar_destino_monitor, monitor["id"])
+            await update.message.reply_text(f"🔒 Acceso del grupo y alertas de {monitor['name']} revocados.")
         else:
             await asyncio.to_thread(guardar_setting, monitor["id"], "alerts_enabled", "false")
             await update.message.reply_text(f"⏸️ Alertas automáticas de {monitor['name']} pausadas.")
@@ -3177,10 +3216,48 @@ async def paises(
 # MAIN
 # ============================================================
 
+def comando_restringido(comando, callback, monitor_alias=None):
+    """Apply the access policy to all registered handlers, including generated aliases."""
+    async def ejecutar(update, context):
+        if not update.message:
+            return
+
+        if comando == "id" or es_admin(update):
+            return await callback(update, context)
+
+        chat = update.effective_chat
+        if chat and chat.type in {"group", "supergroup"} and (
+            comando in {"help", "ayuda", "start", "batallas"} or monitor_alias is not None
+        ):
+            try:
+                monitor = await asyncio.to_thread(obtener_monitor_autorizado_chat, chat.id)
+            except Exception as error:
+                print("Error verificando acceso:", type(error).__name__, flush=True)
+                await update.message.reply_text("No pude verificar el acceso. Probá más tarde.")
+                return
+            if monitor:
+                if comando in {"help", "ayuda", "start"}:
+                    await update.message.reply_text(
+                        f"Grupo autorizado para {monitor['name']}. Usá /batallas para consultar."
+                    )
+                    return
+                if monitor_alias is None or monitor_alias == monitor["id"]:
+                    # Use the licensed country, never a chat preference or an argument.
+                    return await mostrar_batallas(
+                        update, context, monitor_id=monitor["id"], solo_lectura=True
+                    )
+
+        await update.message.reply_text("🔒 Función reservada al dueño o no habilitada para este chat.")
+
+    return ejecutar
+
+
 def main():
     token = os.getenv("TELEGRAM_TOKEN")
     if not token:
         raise ValueError("No se encontró TELEGRAM_TOKEN")
+    if obtener_id_dueno() is None:
+        raise ValueError("Falta un BOT_OWNER_TELEGRAM_ID válido en los secretos del repositorio")
 
     monitor = obtener_monitor_actual()
     asegurar_esquema_monitor()
@@ -3199,8 +3276,6 @@ def main():
     handlers = [
         ("help", help_command),
         ("ayuda", help_command),
-        ("autorizar", autorizar),
-        ("desautorizar", desautorizar),
         ("start", start),
         ("estado", estado),
         ("id", mostrar_id),
@@ -3223,7 +3298,7 @@ def main():
 
     for command, callback in handlers:
         app.add_handler(
-            CommandHandler(command, callback)
+            CommandHandler(command, comando_restringido(command, callback))
         )
 
     registered = {command for command, _ in handlers}
@@ -3237,9 +3312,10 @@ def main():
             app.add_handler(
                 CommandHandler(
                     alias,
-                    partial(
-                        mostrar_batallas,
-                        monitor_id=country["id"],
+                    comando_restringido(
+                        alias,
+                        partial(mostrar_batallas, monitor_id=country["id"]),
+                        monitor_alias=country["id"],
                     ),
                 )
             )
