@@ -4,7 +4,7 @@ import threading
 import types
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 telegram = types.ModuleType("telegram")
 telegram.Update = type("Update", (), {})
@@ -27,6 +27,90 @@ sys.modules.setdefault("psycopg", psycopg)
 sys.modules.setdefault("requests", requests)
 
 import bot
+
+
+class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        owner = patch.dict(bot.os.environ, {"BOT_OWNER_TELEGRAM_ID": "987654321"})
+        owner.start()
+        self.addCleanup(owner.stop)
+        self.member = types.SimpleNamespace(id=12)
+        self.reply = AsyncMock()
+        self.group = types.SimpleNamespace(id=-100001, type="supergroup")
+        self.update = types.SimpleNamespace(
+            effective_user=self.member, effective_chat=self.group,
+            message=types.SimpleNamespace(reply_text=self.reply),
+        )
+        self.context = types.SimpleNamespace(args=[])
+        self.brazil = {"id": 2, "name": "Brazil", "erepublik_country_id": 9}
+
+    async def test_only_owner_reaches_configuring_commands_even_in_paid_group(self):
+        callback = AsyncMock()
+        route = bot.comando_restringido("alertas", callback)
+        await route(self.update, self.context)
+        callback.assert_not_awaited()
+        self.update.effective_user = types.SimpleNamespace(id=987654321)
+        await route(self.update, self.context)
+        callback.assert_awaited_once_with(self.update, self.context)
+        self.assertTrue(bot.es_admin(self.update, 2))
+        self.assertTrue(bot.es_admin(self.update, 1))
+
+    async def test_subscriber_only_sees_licensed_country(self):
+        with (
+            patch.object(bot, "obtener_monitor_autorizado_chat", return_value=self.brazil),
+            patch.object(bot, "mostrar_batallas", new_callable=AsyncMock) as show,
+        ):
+            await bot.comando_restringido("argentina", show, monitor_alias=1)(self.update, self.context)
+            await bot.comando_restringido("pais", AsyncMock())(self.update, self.context)
+            show.assert_not_awaited()
+            await bot.comando_restringido("batallas", show)(self.update, self.context)
+            show.assert_awaited_once_with(self.update, self.context, monitor_id=2, solo_lectura=True)
+
+    async def test_unlicensed_group_and_private_chat_do_not_get_reports(self):
+        with (
+            patch.object(bot, "obtener_monitor_autorizado_chat", return_value=None) as entitlement,
+            patch.object(bot, "mostrar_batallas", new_callable=AsyncMock) as show,
+        ):
+            route = bot.comando_restringido("batallas", show)
+            await route(self.update, self.context)
+            self.update.effective_chat = types.SimpleNamespace(id=self.member.id, type="private")
+            await route(self.update, self.context)
+            entitlement.assert_called_once_with(self.group.id)
+            show.assert_not_awaited()
+
+    async def test_owner_can_revoke_group(self):
+        self.update.effective_user = types.SimpleNamespace(id=987654321)
+        self.context.args = ["revocar"]
+        with (
+            patch.object(bot, "resolver_monitor_contexto", return_value=self.brazil),
+            patch.object(bot, "revocar_destino_monitor") as revoke,
+        ):
+            await bot.alertas(self.update, self.context)
+        revoke.assert_called_once_with(2)
+
+    def test_missing_owner_is_not_an_authorization(self):
+        with patch.dict(bot.os.environ, {"BOT_OWNER_TELEGRAM_ID": ""}):
+            self.assertFalse(bot.es_admin(self.update))
+
+    def test_only_argentina_keeps_legacy_delivery_and_revoked_route_stays_closed(self):
+        for country, row, expected in (
+            (27, [("alert_chat_id", "-100001")], -100001),
+            (9, [("alert_chat_id", "-100002")], None),
+            (9, [("alert_chat_id", "-100002"), ("group_access", "allowed")], -100002),
+            (27, [("alert_chat_id", ""), ("group_access", "blocked")], None),
+            (27, [], 987654321),
+        ):
+            with self.subTest(country=country, row=row):
+                conn = MagicMock()
+                cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+                cur.fetchall.return_value = row
+                with (
+                    patch.object(bot, "conectar_db", return_value=conn),
+                    patch.object(bot, "obtener_monitor_por_id", return_value={
+                        **self.brazil, "erepublik_country_id": country,
+                    }),
+                ):
+                    self.assertEqual(bot.obtener_config_monitor(2)["chat_id"], expected)
 
 
 class CountryMonitorTest(unittest.IsolatedAsyncioTestCase):
