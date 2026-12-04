@@ -10,6 +10,7 @@ on:
       - "requirements.txt"
       - "schema.sql"
       - "tests/**"
+      - "scripts/run_bot.py"
       - ".github/workflows/bot.yml"
   schedule:
     - cron: "0 */5 * * *"
@@ -44,4 +45,4 @@ jobs:
           EREPUBLIK_COOKIE: ${{ secrets.EREPUBLIK_COOKIE }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           BOT_OWNER_TELEGRAM_ID: ${{ secrets.BOT_OWNER_TELEGRAM_ID }}
-        run: python bot.py
+        run: exec python -u scripts/run_bot.py

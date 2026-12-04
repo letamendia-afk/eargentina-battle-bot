@@ -3278,10 +3278,15 @@ def comando_restringido(comando, callback, monitor_alias=None):
 
 def main():
     token = os.getenv("TELEGRAM_TOKEN")
-    if not token:
-        raise ValueError("No se encontró TELEGRAM_TOKEN")
+    if not token or not token.strip():
+        print("Falta TELEGRAM_TOKEN; corregí los secretos antes de reiniciar.", flush=True)
+        raise SystemExit(78)
     if obtener_id_dueno() is None:
-        raise ValueError("Falta un BOT_OWNER_TELEGRAM_ID válido en los secretos del repositorio")
+        print("Falta un BOT_OWNER_TELEGRAM_ID válido en los secretos del repositorio.", flush=True)
+        raise SystemExit(78)
+    if not os.getenv("DATABASE_URL", "").strip():
+        print("Falta DATABASE_URL; corregí los secretos antes de reiniciar.", flush=True)
+        raise SystemExit(78)
 
     monitor = obtener_monitor_actual()
     asegurar_esquema_monitor()
@@ -3351,7 +3356,13 @@ def main():
         f"({monitor['erepublik_country_id']})"
     )
 
-    app.run_polling()
+    from telegram.error import InvalidToken
+
+    try:
+        app.run_polling(bootstrap_retries=3)
+    except InvalidToken:
+        print("Telegram rechazó el token; corregí TELEGRAM_TOKEN antes de reiniciar.", flush=True)
+        raise SystemExit(78) from None
 
 
 if __name__ == "__main__":
