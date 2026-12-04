@@ -44,6 +44,34 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
         self.context = types.SimpleNamespace(args=[])
         self.brazil = {"id": 2, "name": "Brazil", "erepublik_country_id": 9}
 
+    async def test_group_help_only_lists_basic_commands_even_when_owner_asks(self):
+        with patch.object(bot, "obtener_monitor_autorizado_chat", return_value=self.brazil):
+            route = bot.comando_restringido("help", bot.help_command)
+            await route(self.update, self.context)
+            self.assertIn("/batallas — Muestra las batallas activas de Brazil", self.reply.await_args.args[0])
+            self.assertNotIn("/alertas", self.reply.await_args.args[0])
+            self.assertNotIn("/vacias", self.reply.await_args.args[0])
+            self.update.effective_user = types.SimpleNamespace(id=987654321)
+            await route(self.update, self.context)
+            self.assertIn("por privado", self.reply.await_args.args[0])
+            self.assertNotIn("/vacias", self.reply.await_args.args[0])
+
+    async def test_unlicensed_help_does_not_offer_battle_queries(self):
+        with patch.object(bot, "obtener_monitor_autorizado_chat", return_value=None):
+            route = bot.comando_restringido("ayuda", bot.help_command)
+            await route(self.update, self.context)
+        self.assertIn("grupos habilitados", self.reply.await_args.args[0])
+        self.assertNotIn("/batallas", self.reply.await_args.args[0])
+
+    async def test_vacias_is_owner_only_even_in_approved_group(self):
+        callback = AsyncMock()
+        route = bot.comando_restringido("vacias", callback)
+        await route(self.update, self.context)
+        callback.assert_not_awaited()
+        self.update.effective_user = types.SimpleNamespace(id=987654321)
+        await route(self.update, self.context)
+        callback.assert_awaited_once_with(self.update, self.context)
+
     async def test_only_owner_reaches_configuring_commands_even_in_paid_group(self):
         callback = AsyncMock()
         route = bot.comando_restringido("alertas", callback)
@@ -631,7 +659,9 @@ class PaisHandlersTest(unittest.IsolatedAsyncioTestCase):
             message=types.SimpleNamespace(reply_text=AsyncMock()),
         )
 
-        await bot.help_command(update, types.SimpleNamespace())
+        update.effective_chat = types.SimpleNamespace(type="private")
+        with patch.object(bot, "es_admin", return_value=True):
+            await bot.help_command(update, types.SimpleNamespace())
 
         mensaje = update.message.reply_text.await_args.args[0]
         self.assertIn("/ordenes", mensaje)
@@ -639,7 +669,7 @@ class PaisHandlersTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/sinorden &lt;país o ID&gt;", mensaje)
         self.assertIn("/ordenunica &lt;ID de batalla&gt; defensor|atacante", mensaje)
         self.assertIn("/sinordenunica &lt;ID de batalla&gt;", mensaje)
-        self.assertIn("solo administradores", mensaje)
+        self.assertIn("solo el dueño", mensaje)
         self.assertIn("La orden única no modifica la orden permanente", mensaje)
         self.assertIn("/batallas", mensaje)
         self.assertIn("50 puntos", mensaje)
@@ -647,7 +677,9 @@ class PaisHandlersTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chequeo automático", mensaje)
         self.assertIn("🔴 junto a T", mensaje)
         self.assertIn("⚠️ junto a D3", mensaje)
-        self.assertNotIn("/alertas", mensaje)
+        self.assertIn("/alertas revocar", mensaje)
+        self.assertIn("/vacias", mensaje)
+        self.assertIn("/intervalo", mensaje)
 
     async def test_autorizar_guarda_usuario_para_el_pais_actual(self):
         update = types.SimpleNamespace(
