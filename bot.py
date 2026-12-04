@@ -2153,7 +2153,7 @@ async def post_shutdown(application: Application):
 # COMANDOS
 # ============================================================
 
-AYUDA_USUARIOS = (
+AYUDA_DUENO = (
     "🌎 <b>AYUDA — eRepublik Battle Tracker</b>\n\n"
     "/ayuda o /help — Muestra este listado de comandos.\n\n"
     "El bot muestra batallas activas y aplica las órdenes guardadas "
@@ -2166,7 +2166,7 @@ AYUDA_USUARIOS = (
     "/pais reset — Vuelve al país predeterminado.\n"
     "/ordenes — Muestra las órdenes activas.\n"
     "/difundir — Genera un texto compacto para WhatsApp o el juego, con banderas y órdenes.\n"
-    "\n<b>Configurar órdenes (solo administradores)</b>\n"
+    "\n<b>Configurar órdenes (solo el dueño)</b>\n"
     "/orden &lt;país o ID&gt; defensor|atacante — Guarda una orden permanente para ese rival.\n"
     "Ejemplo: <code>/orden Chile defensor</code>\n"
     "/sinorden &lt;país o ID&gt; — Elimina la orden permanente de ese rival.\n"
@@ -2178,12 +2178,17 @@ AYUDA_USUARIOS = (
     "/batallas — Muestra las batallas y los objetivos [AUTO].\n"
     "/vacias D3 50 — Busca rondas D3 con un lado en 0% y más de 50 minutos.\n"
     "/monitor — Muestra el estado de las alertas automáticas.\n"
+    "/intervalo &lt;segundos&gt; — Ajusta el intervalo de este país (30 a 3600).\n"
+    "/alertas on — Habilita este grupo para consultas y alertas.\n"
+    "/alertas off — Pausa los reportes sin quitar el acceso a consultas.\n"
+    "/alertas revocar — Quita el acceso y los reportes del grupo de este país.\n"
+    "/chequear — Fuerza una revisión manual.\n"
     "/estado — Muestra el estado general del bot.\n"
     "/id — Muestra el ID de Telegram del usuario y del chat.\n"
     "/test — Prueba la conexión con eRepublik.\n\n"
     "<b>Cómo leer [AUTO]</b>\n"
     "[AUTO] GANAR o [AUTO] PERDER indica el objetivo calculado "
-    "para Argentina. 🔴 junto a T indica que el tanteador general "
+    "para el país seleccionado. 🔴 junto a T indica que el tanteador general "
     "está fuera del objetivo; ⚠️ junto a D3, D4 o A indica una "
     "división fuera de objetivo.\n\n"
     "El chequeo automático se envía siempre al chat de alertas "
@@ -2200,10 +2205,34 @@ async def help_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    await update.message.reply_text(
-        AYUDA_USUARIOS,
-        parse_mode="HTML",
-    )
+    chat = update.effective_chat
+    dueno = es_admin(update)
+    if dueno and chat and chat.type == "private":
+        await update.message.reply_text(AYUDA_DUENO, parse_mode="HTML")
+        return
+
+    basicos = [
+        "🌎 Comandos básicos",
+        "/help o /ayuda — Muestra esta ayuda.",
+        "/id — Muestra tus datos de Telegram y el ID del chat.",
+    ]
+    monitor = None
+    if chat and chat.type in {"group", "supergroup"}:
+        try:
+            monitor = await asyncio.to_thread(obtener_monitor_autorizado_chat, chat.id)
+        except Exception as error:
+            print("Error verificando acceso para la ayuda:", type(error).__name__, flush=True)
+            basicos.append("No pude verificar el acceso del grupo. Probá más tarde.")
+        else:
+            if monitor:
+                basicos.append(f"/batallas — Muestra las batallas activas de {monitor['name']}.")
+            else:
+                basicos.append("Las consultas de batallas solo están disponibles en grupos habilitados.")
+    else:
+        basicos.append("Las consultas de batallas solo están disponibles en grupos habilitados.")
+    if dueno:
+        basicos.append("Para ver la ayuda de administración, mandame /help por privado.")
+    await update.message.reply_text("\n".join(basicos))
 
 
 async def autorizar(
@@ -3222,12 +3251,12 @@ def comando_restringido(comando, callback, monitor_alias=None):
         if not update.message:
             return
 
-        if comando == "id" or es_admin(update):
+        if comando in {"id", "help", "ayuda", "start"} or es_admin(update):
             return await callback(update, context)
 
         chat = update.effective_chat
         if chat and chat.type in {"group", "supergroup"} and (
-            comando in {"help", "ayuda", "start", "batallas"} or monitor_alias is not None
+            comando == "batallas" or monitor_alias is not None
         ):
             try:
                 monitor = await asyncio.to_thread(obtener_monitor_autorizado_chat, chat.id)
@@ -3236,11 +3265,6 @@ def comando_restringido(comando, callback, monitor_alias=None):
                 await update.message.reply_text("No pude verificar el acceso. Probá más tarde.")
                 return
             if monitor:
-                if comando in {"help", "ayuda", "start"}:
-                    await update.message.reply_text(
-                        f"Grupo autorizado para {monitor['name']}. Usá /batallas para consultar."
-                    )
-                    return
                 if monitor_alias is None or monitor_alias == monitor["id"]:
                     # Use the licensed country, never a chat preference or an argument.
                     return await mostrar_batallas(
@@ -3276,7 +3300,7 @@ def main():
     handlers = [
         ("help", help_command),
         ("ayuda", help_command),
-        ("start", start),
+        ("start", help_command),
         ("estado", estado),
         ("id", mostrar_id),
         ("pais", pais),
