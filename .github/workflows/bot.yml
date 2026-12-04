@@ -43,4 +43,5 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           EREPUBLIK_COOKIE: ${{ secrets.EREPUBLIK_COOKIE }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BOT_OWNER_TELEGRAM_ID: ${{ secrets.BOT_OWNER_TELEGRAM_ID }}
         run: python bot.py
