@@ -1,4 +1,6 @@
+import asyncio
 import sys
+import threading
 import types
 import unittest
 from datetime import datetime, timezone
@@ -25,6 +27,115 @@ sys.modules.setdefault("psycopg", psycopg)
 sys.modules.setdefault("requests", requests)
 
 import bot
+
+
+class CountryMonitorTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.argentina = {"id": 1, "erepublik_country_id": 27, "name": "Argentina"}
+        self.brazil = {"id": 2, "erepublik_country_id": 9, "name": "Brazil"}
+        self.configs = {
+            m["id"]: {
+                "monitor": m, "enabled": True, "interval": 300,
+                "last_check": None, "chat_id": chat, "conflicto_destino": None,
+            }
+            for m, chat in ((self.argentina, -10001), (self.brazil, -10002))
+        }
+        self.app = types.SimpleNamespace(
+            bot=types.SimpleNamespace(send_message=AsyncMock()), bot_data={}
+        )
+
+    def result(self, monitor_id):
+        return {
+            "config": self.configs[monitor_id], "checked": True,
+            "battles": [], "rules": {}, "one_time_orders": {}, "events": [],
+        }
+
+    async def test_brazil_delivers_while_argentina_check_is_blocked_then_each_gets_own_chat(self):
+        ar_started = asyncio.Event()
+        ar_release = threading.Event()
+        ar_sent = asyncio.Event()
+        br_sent = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def evaluate(monitor_id):
+            if monitor_id == 1:
+                loop.call_soon_threadsafe(ar_started.set)
+                if not ar_release.wait(timeout=5):
+                    raise TimeoutError("Test did not release Argentina worker")
+            return self.result(monitor_id)
+
+        async def send(**kwargs):
+            if kwargs["chat_id"] == -10001:
+                self.assertIn("Argentina", kwargs["text"])
+                ar_sent.set()
+            else:
+                self.assertEqual(kwargs["chat_id"], -10002)
+                self.assertIn("Brazil", kwargs["text"])
+                br_sent.set()
+
+        self.app.bot.send_message.side_effect = send
+        with (
+            patch.object(bot, "obtener_monitores_activos", return_value=[self.argentina, self.brazil]),
+            patch.object(bot, "normalizar_intervalo_monitor"),
+            patch.object(bot, "obtener_config_monitor", side_effect=self.configs.__getitem__),
+            patch.object(bot, "obtener_config_envio", side_effect=self.configs.__getitem__),
+            patch.object(bot, "evaluar_monitor_sync", side_effect=evaluate),
+            patch.object(bot, "guardar_setting"),
+        ):
+            self.app.bot_data["monitor_task"] = asyncio.create_task(bot.monitor_loop(self.app))
+            try:
+                await asyncio.wait_for(ar_started.wait(), 2)
+                await asyncio.wait_for(br_sent.wait(), 2)
+                self.assertFalse(ar_sent.is_set())
+                ar_release.set()
+                await asyncio.wait_for(ar_sent.wait(), 2)
+            finally:
+                ar_release.set()
+                await bot.post_shutdown(self.app)
+        self.assertEqual(
+            [c.kwargs["chat_id"] for c in self.app.bot.send_message.await_args_list],
+            [-10002, -10001],
+        )
+
+    async def test_shared_destination_is_blocked(self):
+        config = {**self.configs[2], "chat_id": -10001, "conflicto_destino": "Argentina"}
+        with patch.object(bot, "guardar_estado_monitor", new_callable=AsyncMock) as save:
+            await bot.enviar_reportes_monitor(self.app, config, self.result(2))
+        self.app.bot.send_message.assert_not_awaited()
+        self.assertIn("Destino compartido con Argentina", save.await_args.args[2])
+
+    async def test_long_brazil_report_is_split_and_only_full_delivery_is_confirmed(self):
+        report = "\n".join(f"<b>Batalla {i}</b> " + "x" * 160 for i in range(50))
+        with (
+            patch.object(bot, "formatear_reporte_monitor", return_value=report),
+            patch.object(bot, "guardar_estado_monitor", new_callable=AsyncMock) as save,
+        ):
+            await bot.enviar_reportes_monitor(self.app, self.configs[2], self.result(2))
+            sent = [c.kwargs for c in self.app.bot.send_message.await_args_list]
+            self.assertGreater(len(sent), 1)
+            self.assertEqual("\n".join(c["text"] for c in sent), report)
+            self.assertTrue(all(c["chat_id"] == -10002 and len(c["text"]) <= 3600 for c in sent))
+            self.assertEqual(save.await_args_list[0].args[1], "last_report_sent")
+
+            save.reset_mock()
+            self.app.bot.send_message.side_effect = [None, OSError]
+            await bot.enviar_reportes_monitor(self.app, self.configs[2], self.result(2))
+            self.assertEqual([c.args[1] for c in save.await_args_list], ["last_delivery_error"])
+
+    async def test_pause_or_destination_change_during_a_check_does_not_send(self):
+        for changed in ({"enabled": False}, {"chat_id": -10001}):
+            with self.subTest(changed=changed):
+                stop = AsyncMock(side_effect=asyncio.CancelledError)
+                with (
+                    patch.object(bot, "normalizar_intervalo_monitor"),
+                    patch.object(bot, "obtener_config_monitor", return_value=self.configs[2]),
+                    patch.object(bot, "evaluar_monitor_sync", return_value=self.result(2)),
+                    patch.object(bot, "obtener_config_envio", return_value={**self.configs[2], **changed}),
+                    patch.object(bot.asyncio, "sleep", new=stop),
+                ):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await bot.monitor_pais_loop(self.app, self.brazil)
+                self.app.bot.send_message.assert_not_awaited()
 
 
 class BotHelpersTest(unittest.TestCase):
