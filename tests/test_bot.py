@@ -63,14 +63,37 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("grupos habilitados", self.reply.await_args.args[0])
         self.assertNotIn("/batallas", self.reply.await_args.args[0])
 
-    async def test_vacias_is_owner_only_even_in_approved_group(self):
+    async def test_vacias_delegation_is_scoped_to_user_chat_and_command(self):
         callback = AsyncMock()
         route = bot.comando_restringido("vacias", callback)
-        await route(self.update, self.context)
-        callback.assert_not_awaited()
-        self.update.effective_user = types.SimpleNamespace(id=987654321)
-        await route(self.update, self.context)
-        callback.assert_awaited_once_with(self.update, self.context)
+        with patch.object(bot, "tiene_permiso_vacias", side_effect=lambda chat, user: (chat, user) == (-100001, 12)):
+            await route(self.update, self.context)
+            callback.assert_awaited_once_with(self.update, self.context)
+            callback.reset_mock()
+            await bot.comando_restringido("alertas", callback)(self.update, self.context)
+            await bot.comando_restringido("permitirvacias", callback)(self.update, self.context)
+            self.update.effective_user = types.SimpleNamespace(id=13)
+            await route(self.update, self.context)
+            self.update.effective_user = self.member
+            self.update.effective_chat = types.SimpleNamespace(id=-100002, type="group")
+            await route(self.update, self.context)
+            self.update.effective_chat = types.SimpleNamespace(id=12, type="private")
+            await route(self.update, self.context)
+            callback.assert_not_awaited()
+
+    async def test_only_owner_can_grant_and_revoke_vacias_by_reply(self):
+        self.update.message.reply_to_message = types.SimpleNamespace(
+            from_user=types.SimpleNamespace(id=12, is_bot=False)
+        )
+        with patch.object(bot, "configurar_permiso_vacias") as save:
+            await bot.cambiar_permiso_vacias(self.update, self.context, True)
+            save.assert_not_called()
+            self.update.effective_user = types.SimpleNamespace(id=987654321)
+            await bot.cambiar_permiso_vacias(self.update, self.context, True)
+            save.assert_called_once_with(-100001, 12, True)
+            self.assertIn("hasta que lo revoques", self.reply.await_args.args[0])
+            await bot.cambiar_permiso_vacias(self.update, self.context, False)
+            save.assert_called_with(-100001, 12, False)
 
     async def test_only_owner_reaches_configuring_commands_even_in_paid_group(self):
         callback = AsyncMock()

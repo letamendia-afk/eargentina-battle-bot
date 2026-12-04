@@ -474,6 +474,50 @@ def asegurar_esquema_monitor():
                 """
             )
 
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vacias_group_grants (
+                    chat_id BIGINT NOT NULL,
+                    telegram_user_id BIGINT NOT NULL,
+                    PRIMARY KEY (chat_id, telegram_user_id)
+                )
+                """
+            )
+
+
+def tiene_permiso_vacias(chat_id, user_id):
+    with conectar_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT 1 FROM vacias_group_grants
+                WHERE chat_id = %s AND telegram_user_id = %s
+                """,
+                (chat_id, user_id),
+            )
+            return cur.fetchone() is not None
+
+
+def configurar_permiso_vacias(chat_id, user_id, permitir):
+    with conectar_db() as conn:
+        with conn.cursor() as cur:
+            if permitir:
+                cur.execute(
+                    """
+                    INSERT INTO vacias_group_grants (chat_id, telegram_user_id)
+                    VALUES (%s, %s) ON CONFLICT DO NOTHING
+                    """,
+                    (chat_id, user_id),
+                )
+            else:
+                cur.execute(
+                    """
+                    DELETE FROM vacias_group_grants
+                    WHERE chat_id = %s AND telegram_user_id = %s
+                    """,
+                    (chat_id, user_id),
+                )
+
 
 def aplicar_alta_inicial_de_paises():
     """Apply the approved country additions once, without changing later choices."""
@@ -2177,6 +2221,8 @@ AYUDA_DUENO = (
     "La orden única no modifica la orden permanente y se elimina cuando termina esa batalla.\n"
     "/batallas — Muestra las batallas y los objetivos [AUTO].\n"
     "/vacias D3 50 — Busca rondas D3 con un lado en 0% y más de 50 minutos.\n"
+    "/permitirvacias — Respondé a un mensaje de una persona para habilitarle solo /vacias en ese grupo.\n"
+    "/revocarvacias — Respondé a un mensaje de esa persona para retirar el permiso del grupo.\n"
     "/monitor — Muestra el estado de las alertas automáticas.\n"
     "/intervalo &lt;segundos&gt; — Ajusta el intervalo de este país (30 a 3600).\n"
     "/alertas on — Habilita este grupo para consultas y alertas.\n"
@@ -2790,6 +2836,32 @@ async def difundir_ordenes(
         )
 
 
+async def cambiar_permiso_vacias(update, context, permitir):
+    if not es_admin(update):
+        await update.message.reply_text("🔒 Solo el dueño puede cambiar este permiso.")
+        return
+    chat = update.effective_chat
+    if not chat or chat.type not in {"group", "supergroup"}:
+        await update.message.reply_text("Usá este comando en el grupo donde querés cambiar el permiso.")
+        return
+    comando = "/permitirvacias" if permitir else "/revocarvacias"
+    mensaje = update.message.reply_to_message
+    usuario = getattr(mensaje, "from_user", None)
+    if not usuario or usuario.is_bot or getattr(mensaje, "sender_chat", None):
+        await update.message.reply_text(f"Respondé a un mensaje de esa persona con {comando}.")
+        return
+    try:
+        await asyncio.to_thread(configurar_permiso_vacias, chat.id, usuario.id, permitir)
+    except Exception as error:
+        print("Error cambiando permiso de /vacias:", type(error).__name__, flush=True)
+        await update.message.reply_text("No se pudo cambiar el permiso. Probá más tarde.")
+        return
+    if permitir:
+        await update.message.reply_text("✅ Permiso para /vacias activado solo en este grupo, hasta que lo revoques.")
+    else:
+        await update.message.reply_text("🔒 Permiso para /vacias revocado en este grupo.")
+
+
 async def mostrar_batallas_vacias(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -3255,6 +3327,17 @@ def comando_restringido(comando, callback, monitor_alias=None):
             return await callback(update, context)
 
         chat = update.effective_chat
+        usuario = update.effective_user
+        if comando == "vacias" and usuario and chat and chat.type in {"group", "supergroup"}:
+            try:
+                permitido = await asyncio.to_thread(tiene_permiso_vacias, chat.id, usuario.id)
+            except Exception as error:
+                print("Error verificando permiso de /vacias:", type(error).__name__, flush=True)
+                await update.message.reply_text("No pude verificar el acceso. Probá más tarde.")
+                return
+            if permitido:
+                return await callback(update, context)
+
         if chat and chat.type in {"group", "supergroup"} and (
             comando == "batallas" or monitor_alias is not None
         ):
@@ -3319,6 +3402,8 @@ def main():
         ("test", test),
         ("batallas", mostrar_batallas),
         ("vacias", mostrar_batallas_vacias),
+        ("permitirvacias", partial(cambiar_permiso_vacias, permitir=True)),
+        ("revocarvacias", partial(cambiar_permiso_vacias, permitir=False)),
         ("monitor", monitor_status),
         ("alertas", alertas),
         ("intervalo", intervalo),
