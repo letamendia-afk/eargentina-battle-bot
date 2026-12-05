@@ -95,6 +95,30 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
             await bot.cambiar_permiso_vacias(self.update, self.context, False)
             save.assert_called_with(-100001, 12, False)
 
+    async def test_owner_can_use_id_when_telegram_does_not_supply_reply_author(self):
+        self.update.message.reply_to_message = None
+        self.context.args = ["3456789012"]
+        with patch.object(bot, "configurar_permiso_vacias") as save:
+            await bot.cambiar_permiso_vacias(self.update, self.context, True)
+            save.assert_not_called()
+            self.update.effective_user = types.SimpleNamespace(id=987654321)
+            await bot.cambiar_permiso_vacias(self.update, self.context, True)
+            save.assert_called_once_with(-100001, 3456789012, True)
+            await bot.cambiar_permiso_vacias(self.update, self.context, False)
+            save.assert_called_with(-100001, 3456789012, False)
+
+    async def test_vacias_grant_rejects_chat_id_and_explains_missing_reply_author(self):
+        self.update.effective_user = types.SimpleNamespace(id=987654321)
+        self.update.message.reply_to_message = None
+        with patch.object(bot, "configurar_permiso_vacias") as save:
+            self.context.args = ["-100001"]
+            await bot.cambiar_permiso_vacias(self.update, self.context, True)
+            self.assertIn("<User ID>", self.reply.await_args.args[0])
+            self.context.args = []
+            await bot.cambiar_permiso_vacias(self.update, self.context, True)
+            self.assertIn("No pude identificar", self.reply.await_args.args[0])
+            save.assert_not_called()
+
     async def test_only_owner_reaches_configuring_commands_even_in_paid_group(self):
         callback = AsyncMock()
         route = bot.comando_restringido("alertas", callback)

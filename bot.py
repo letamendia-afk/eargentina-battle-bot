@@ -2223,6 +2223,8 @@ AYUDA_DUENO = (
     "/vacias D3 50 — Busca rondas D3 con un lado en 0% y más de 50 minutos.\n"
     "/permitirvacias — Respondé a un mensaje de una persona para habilitarle solo /vacias en ese grupo.\n"
     "/revocarvacias — Respondé a un mensaje de esa persona para retirar el permiso del grupo.\n"
+    "Si el bot no identifica a la persona citada, usá /permitirvacias &lt;User ID&gt; "
+    "o /revocarvacias &lt;User ID&gt; en el grupo. La persona puede consultar su número con /id.\n"
     "/monitor — Muestra el estado de las alertas automáticas.\n"
     "/intervalo &lt;segundos&gt; — Ajusta el intervalo de este país (30 a 3600).\n"
     "/alertas on — Habilita este grupo para consultas y alertas.\n"
@@ -2845,13 +2847,24 @@ async def cambiar_permiso_vacias(update, context, permitir):
         await update.message.reply_text("Usá este comando en el grupo donde querés cambiar el permiso.")
         return
     comando = "/permitirvacias" if permitir else "/revocarvacias"
-    mensaje = update.message.reply_to_message
-    usuario = getattr(mensaje, "from_user", None)
-    if not usuario or usuario.is_bot or getattr(mensaje, "sender_chat", None):
-        await update.message.reply_text(f"Respondé a un mensaje de esa persona con {comando}.")
-        return
+    if context.args:
+        raw = context.args[0]
+        if len(context.args) != 1 or not re.fullmatch(r"[1-9][0-9]{0,15}", raw) or int(raw) >= 2**52:
+            await update.message.reply_text(f"Usá {comando} <User ID> con el número que muestra /id.")
+            return
+        user_id = int(raw)
+    else:
+        mensaje = update.message.reply_to_message
+        usuario = getattr(mensaje, "from_user", None)
+        if not usuario or usuario.is_bot or getattr(mensaje, "sender_chat", None):
+            await update.message.reply_text(
+                "No pude identificar a la persona en ese mensaje. "
+                f"Pedile que use /id y mandá {comando} <User ID> en este grupo."
+            )
+            return
+        user_id = usuario.id
     try:
-        await asyncio.to_thread(configurar_permiso_vacias, chat.id, usuario.id, permitir)
+        await asyncio.to_thread(configurar_permiso_vacias, chat.id, user_id, permitir)
     except Exception as error:
         print("Error cambiando permiso de /vacias:", type(error).__name__, flush=True)
         await update.message.reply_text("No se pudo cambiar el permiso. Probá más tarde.")
