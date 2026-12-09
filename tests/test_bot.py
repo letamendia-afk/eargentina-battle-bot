@@ -30,6 +30,20 @@ import bot
 
 
 class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
+    async def test_difundir_responde_con_texto_compacto(self):
+        with (
+            patch.object(bot, "resolver_monitor_contexto", return_value=self.brazil),
+            patch.object(bot, "obtener_reglas_campania", return_value={}),
+            patch.object(bot, "consultar_campanas", return_value=[]),
+            patch.object(bot, "buscar_batallas_pais", return_value=[{"battle_id": 1, "rival_id": 64}]),
+            patch.object(bot, "limpiar_ordenes_unicas"),
+            patch.object(bot, "obtener_ordenes_unicas", return_value={}),
+            patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "PERDER"}),
+        ):
+            await bot.difundir_ordenes(self.update, self.context)
+
+        self.reply.assert_awaited_once_with("ORDENES\n🇨🇱 Chile — SE PIERDE")
+
     def setUp(self):
         owner = patch.dict(bot.os.environ, {"BOT_OWNER_TELEGRAM_ID": "987654321"})
         owner.start()
@@ -346,7 +360,7 @@ class BotHelpersTest(unittest.TestCase):
         self.assertEqual(bot.formatear_intervalo(300), "5 minutos")
         self.assertEqual(bot.formatear_intervalo(90), "90 segundos")
 
-    def test_formatear_ordenes_difusion_incluye_hora_argentina_y_no_supera_500(self):
+    def test_formatear_ordenes_difusion_no_incluye_fecha_ni_lineas_vacias(self):
         batallas = [
             {"rival_id": 10},
             {"rival_id": 64},
@@ -361,23 +375,26 @@ class BotHelpersTest(unittest.TestCase):
         )
 
         with patch.object(bot, "datos_visuales_batalla", side_effect=visuales):
-            texto = bot.formatear_ordenes_difusion(
-                batallas,
-                {},
-                ahora=datetime(2026, 9, 30, 19, 25, tzinfo=timezone.utc),
-            )
+            texto = bot.formatear_ordenes_difusion(batallas, {})
 
-        self.assertTrue(texto.startswith("ORDENES (MIERCOLES 30/09 16:25 — HORA ARGENTINA)"))
-        self.assertIn("🇨🇱 Chile — SE PIERDE", texto)
-        self.assertIn("🇮🇹 Italy — SE GANA", texto)
-        self.assertLess(
-            texto.index("🇨🇱 Chile"),
-            texto.index("🇮🇹 Italy"),
-        )
-        self.assertNotIn("T 62-118", texto)
-        self.assertNotIn("T 139-5", texto)
-        self.assertNotIn("France", texto)
+        self.assertEqual(texto, "ORDENES\n🇨🇱 Chile — SE PIERDE\n🇮🇹 Italy — SE GANA")
+
+    def test_formatear_ordenes_difusion_recorta_solo_ordenes_completas(self):
+        batallas = [{"rival_id": 64}] * 30
+        with patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "PERDER"}):
+            texto = bot.formatear_ordenes_difusion(batallas, {})
+
+        lineas = texto.splitlines()
         self.assertLessEqual(len(texto), 500)
+        self.assertTrue(lineas[1:-1])
+        self.assertEqual(set(lineas[1:-1]), {"🇨🇱 Chile — SE PIERDE"})
+        self.assertEqual(lineas[-1], f"... (+{30 - len(lineas[1:-1])} ordenes)")
+
+    def test_formatear_ordenes_difusion_sin_ordenes(self):
+        self.assertEqual(
+            bot.formatear_ordenes_difusion([], {}),
+            "ORDENES\nNo hay órdenes activas.",
+        )
 
     def test_formatear_reporte_monitor_agrupa_perder_ganar_y_sin_orden(self):
         batallas = [
