@@ -379,6 +379,16 @@ class BotHelpersTest(unittest.TestCase):
 
         self.assertEqual(texto, "ORDENES\n🇨🇱 Chile — SE PIERDE\n🇮🇹 Italy — SE GANA")
 
+    def test_formatear_ordenes_difusion_compacta_sin_omitir_por_objetivo(self):
+        for cantidad in (14, 15):
+            with self.subTest(cantidad=cantidad):
+                batallas = [{"rival_id": 64}] * cantidad
+                with patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "PERDER"}):
+                    texto = bot.formatear_ordenes_difusion(batallas, {})
+
+                self.assertEqual(texto.splitlines(), ["🇨🇱 Chile: SE PIERDE"] * cantidad)
+                self.assertEqual(len(texto) <= 280, cantidad == 14)
+
     def test_formatear_ordenes_difusion_recorta_solo_ordenes_completas(self):
         batallas = [{"rival_id": 64}] * 30
         with patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "PERDER"}):
@@ -386,9 +396,9 @@ class BotHelpersTest(unittest.TestCase):
 
         lineas = texto.splitlines()
         self.assertLessEqual(len(texto), 500)
-        self.assertTrue(lineas[1:-1])
-        self.assertEqual(set(lineas[1:-1]), {"🇨🇱 Chile — SE PIERDE"})
-        self.assertEqual(lineas[-1], f"... (+{30 - len(lineas[1:-1])} ordenes)")
+        self.assertTrue(lineas[:-1])
+        self.assertEqual(set(lineas[:-1]), {"🇨🇱 Chile: SE PIERDE"})
+        self.assertEqual(lineas[-1], f"... (+{30 - len(lineas[:-1])} ordenes)")
 
     def test_formatear_ordenes_difusion_sin_ordenes(self):
         self.assertEqual(

@@ -143,7 +143,7 @@ El objetivo se calcula a partir de la orden guardada y del rol que tenga el paí
 
 ### `/difundir`
 
-Genera un texto compacto, listo para copiar y pegar en WhatsApp o en el juego. Incluye las batallas con una orden activa, la bandera y el nombre del rival, con la orden expresada como `SE GANA` o `SE PIERDE`. El texto no supera los 500 caracteres.
+Genera un texto compacto, listo para copiar y pegar en WhatsApp o en el juego. Incluye las batallas con una orden activa, la bandera y el nombre del rival, con la orden expresada como `SE GANA` o `SE PIERDE`. Intenta quedar en 280 caracteres: si el formato habitual no entra, omite el título y usa dos puntos para ahorrar espacio. Puede superar los 280 para conservar las órdenes; solo deja órdenes afuera si no entran en el máximo de 500 caracteres.
 
 ```text
 /difundir
