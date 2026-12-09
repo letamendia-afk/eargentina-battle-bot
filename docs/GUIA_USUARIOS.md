@@ -152,10 +152,9 @@ Genera un texto compacto, listo para copiar y pegar en WhatsApp o en el juego. I
 Ejemplo:
 
 ```text
-ORDENES (MIERCOLES 30/09 16:25 — HORA ARGENTINA)
-
+ORDENES
 🇨🇱 Chile — SE PIERDE
-🇮🇹 Italia — SE GANA
+🇮🇹 Italy — SE GANA
 ```
 
 ### Órdenes excepcionales por batalla

@@ -31,16 +31,6 @@ DIVISION_ERROR_MARKER = "⚠️"
 MAX_TEXTO_DIFUSION = 500
 HORA_ARGENTINA = timezone(timedelta(hours=-3))
 
-DIAS_SEMANA = (
-    "LUNES",
-    "MARTES",
-    "MIERCOLES",
-    "JUEVES",
-    "VIERNES",
-    "SABADO",
-    "DOMINGO",
-)
-
 DIVISIONES = {
     3: "D3",
     4: "D4",
@@ -1593,16 +1583,10 @@ def formatear_ordenes_difusion(
     batallas,
     reglas_campania,
     ordenes_unicas=None,
-    ahora=None,
     limite=MAX_TEXTO_DIFUSION,
 ):
     """Genera el texto corto para difundir por WhatsApp o eRepublik."""
-    ahora = ahora or datetime.now(timezone.utc)
-    hora_argentina = ahora.astimezone(HORA_ARGENTINA)
-    encabezado = (
-        f"ORDENES ({DIAS_SEMANA[hora_argentina.weekday()]} "
-        f"{hora_argentina:%d/%m %H:%M} — HORA ARGENTINA)"
-    )
+    encabezado = "ORDENES"
 
     ordenadas = []
     for item in batallas:
@@ -1622,7 +1606,6 @@ def formatear_ordenes_difusion(
 
     lineas = []
     for _, item, visual in sorted(ordenadas, key=lambda valor: valor[0]):
-
         orden = "SE GANA" if visual["objetivo"] == "GANAR" else "SE PIERDE"
         lineas.append(
             f"{bandera_pais(item['rival_id'])} "
@@ -1631,25 +1614,20 @@ def formatear_ordenes_difusion(
         )
 
     if not lineas:
-        return encabezado + "\n\nNo hay órdenes activas."
+        return (encabezado + "\nNo hay órdenes activas.")[:limite]
 
-    resultado = encabezado
-    restantes = 0
-    for indice, linea in enumerate(lineas):
-        candidato = resultado + "\n\n" + linea
-        if len(candidato) > limite:
-            restantes = len(lineas) - indice
-            break
-        resultado = candidato
+    resultado = "\n".join([encabezado, *lineas])
+    if len(resultado) <= limite:
+        return resultado
 
-    if restantes:
-        aviso = f"\n\n... (+{restantes} ordenes)"
-        if len(resultado) + len(aviso) <= limite:
-            resultado += aviso
-        else:
-            resultado = resultado[:limite - len(aviso)] + aviso
+    for cantidad in range(len(lineas) - 1, -1, -1):
+        restantes = len(lineas) - cantidad
+        aviso = f"... (+{restantes} ordenes)"
+        resultado = "\n".join([encabezado, *lineas[:cantidad], aviso])
+        if len(resultado) <= limite:
+            return resultado
 
-    return resultado
+    return encabezado[:limite]
 
 
 # ============================================================
