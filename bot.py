@@ -28,6 +28,7 @@ GENERAL_SCORE_ALERT_THRESHOLDS = (50, 100, 130)
 BATTLE_WINNING_SCORE = 150
 GENERAL_SCORE_ERROR_MARKER = "🔴"
 DIVISION_ERROR_MARKER = "⚠️"
+OBJETIVO_TEXTO_DIFUSION = 280
 MAX_TEXTO_DIFUSION = 500
 HORA_ARGENTINA = timezone(timedelta(hours=-3))
 
@@ -1617,13 +1618,19 @@ def formatear_ordenes_difusion(
         return (encabezado + "\nNo hay órdenes activas.")[:limite]
 
     resultado = "\n".join([encabezado, *lineas])
+    if len(resultado) <= min(OBJETIVO_TEXTO_DIFUSION, limite):
+        return resultado
+
+    # Los 280 caracteres son un objetivo, no una razón para omitir órdenes.
+    compactas = [": ".join(linea.rsplit(" — ", 1)) for linea in lineas]
+    resultado = "\n".join(compactas)
     if len(resultado) <= limite:
         return resultado
 
-    for cantidad in range(len(lineas) - 1, -1, -1):
-        restantes = len(lineas) - cantidad
+    for cantidad in range(len(compactas) - 1, -1, -1):
+        restantes = len(compactas) - cantidad
         aviso = f"... (+{restantes} ordenes)"
-        resultado = "\n".join([encabezado, *lineas[:cantidad], aviso])
+        resultado = "\n".join([*compactas[:cantidad], aviso])
         if len(resultado) <= limite:
             return resultado
 
