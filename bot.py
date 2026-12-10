@@ -2259,6 +2259,7 @@ async def help_command(
         else:
             if monitor:
                 basicos.append(f"/batallas — Muestra las batallas activas de {monitor['name']}.")
+                basicos.append(f"/difundir — Prepara un texto con las órdenes activas de {monitor['name']}.")
             else:
                 basicos.append("Las consultas de batallas solo están disponibles en grupos habilitados.")
     else:
@@ -2795,18 +2796,21 @@ async def mostrar_batallas(
 async def difundir_ordenes(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
+    *,
+    monitor_autorizado=None,
 ):
     try:
-        monitor = resolver_monitor_contexto(update)
+        monitor = monitor_autorizado if monitor_autorizado is not None else resolver_monitor_contexto(update)
         reglas = obtener_reglas_campania(monitor["id"])
         batallas = buscar_batallas_pais(
             consultar_campanas(),
             monitor["erepublik_country_id"],
         )
-        limpiar_ordenes_unicas(
-            monitor["id"],
-            [item["battle_id"] for item in batallas],
-        )
+        if monitor_autorizado is None:
+            limpiar_ordenes_unicas(
+                monitor["id"],
+                [item["battle_id"] for item in batallas],
+            )
         ordenes_unicas = obtener_ordenes_unicas(monitor["id"])
 
         await update.message.reply_text(
@@ -3337,7 +3341,7 @@ def comando_restringido(comando, callback, monitor_alias=None):
                 return await callback(update, context)
 
         if chat and chat.type in {"group", "supergroup"} and (
-            comando == "batallas" or monitor_alias is not None
+            comando in {"batallas", "difundir"} or monitor_alias is not None
         ):
             try:
                 monitor = await asyncio.to_thread(obtener_monitor_autorizado_chat, chat.id)
@@ -3346,6 +3350,8 @@ def comando_restringido(comando, callback, monitor_alias=None):
                 await update.message.reply_text("No pude verificar el acceso. Probá más tarde.")
                 return
             if monitor:
+                if comando == "difundir":
+                    return await callback(update, context, monitor_autorizado=monitor)
                 if monitor_alias is None or monitor_alias == monitor["id"]:
                     # Use the licensed country, never a chat preference or an argument.
                     return await mostrar_batallas(
