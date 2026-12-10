@@ -31,6 +31,8 @@ import bot
 
 class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
     async def test_difundir_responde_con_texto_compacto(self):
+        self.update.effective_chat = types.SimpleNamespace(id=987654321, type="private")
+        self.update.effective_user = types.SimpleNamespace(id=987654321)
         with (
             patch.object(bot, "resolver_monitor_contexto", return_value=self.brazil),
             patch.object(bot, "obtener_reglas_campania", return_value={}),
@@ -40,9 +42,42 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
             patch.object(bot, "obtener_ordenes_unicas", return_value={}),
             patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "PERDER"}),
         ):
-            await bot.difundir_ordenes(self.update, self.context)
+            await bot.comando_restringido("difundir", bot.difundir_ordenes)(self.update, self.context)
 
         self.reply.assert_awaited_once_with("ORDENES\n🇨🇱 Chile — SE PIERDE")
+
+    async def test_difundir_member_uses_only_the_authorized_country_read_only(self):
+        self.context.args = ["Argentina"]
+        with (
+            patch.object(bot, "obtener_monitor_autorizado_chat", return_value=self.brazil) as allowed,
+            patch.object(bot, "resolver_monitor_contexto") as preference,
+            patch.object(bot, "obtener_reglas_campania", return_value={}) as rules,
+            patch.object(bot, "consultar_campanas", return_value=[]) as campaigns,
+            patch.object(bot, "buscar_batallas_pais", return_value=[{"battle_id": 1, "rival_id": 64}]) as search,
+            patch.object(bot, "limpiar_ordenes_unicas") as cleanup,
+            patch.object(bot, "obtener_ordenes_unicas", return_value={}) as overrides,
+            patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "PERDER"}),
+        ):
+            await bot.comando_restringido("difundir", bot.difundir_ordenes)(self.update, self.context)
+
+        allowed.assert_called_once_with(self.group.id)
+        rules.assert_called_once_with(2)
+        search.assert_called_once_with(campaigns.return_value, 9)
+        overrides.assert_called_once_with(2)
+        preference.assert_not_called()
+        cleanup.assert_not_called()
+        self.reply.assert_awaited_once_with("ORDENES\n🇨🇱 Chile — SE PIERDE")
+
+    async def test_difundir_denies_unauthorized_group_and_member_private(self):
+        callback = AsyncMock()
+        route = bot.comando_restringido("difundir", callback)
+        with patch.object(bot, "obtener_monitor_autorizado_chat", return_value=None) as allowed:
+            await route(self.update, self.context)
+            self.update.effective_chat = types.SimpleNamespace(id=12, type="private")
+            await route(self.update, self.context)
+        callback.assert_not_awaited()
+        allowed.assert_called_once_with(self.group.id)
+        self.assertEqual(self.reply.await_count, 2)
 
     def setUp(self):
         owner = patch.dict(bot.os.environ, {"BOT_OWNER_TELEGRAM_ID": "987654321"})
@@ -63,6 +98,7 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
             route = bot.comando_restringido("help", bot.help_command)
             await route(self.update, self.context)
             self.assertIn("/batallas — Muestra las batallas activas de Brazil", self.reply.await_args.args[0])
+            self.assertIn("/difundir", self.reply.await_args.args[0])
             self.assertNotIn("/alertas", self.reply.await_args.args[0])
             self.assertNotIn("/vacias", self.reply.await_args.args[0])
             self.update.effective_user = types.SimpleNamespace(id=987654321)
@@ -76,6 +112,7 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
             await route(self.update, self.context)
         self.assertIn("grupos habilitados", self.reply.await_args.args[0])
         self.assertNotIn("/batallas", self.reply.await_args.args[0])
+        self.assertNotIn("/difundir", self.reply.await_args.args[0])
 
     async def test_vacias_delegation_is_scoped_to_user_chat_and_command(self):
         callback = AsyncMock()
