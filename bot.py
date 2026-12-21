@@ -30,6 +30,8 @@ GENERAL_SCORE_ERROR_MARKER = "🔴"
 DIVISION_ERROR_MARKER = "⚠️"
 OBJETIVO_TEXTO_DIFUSION = 280
 MAX_TEXTO_DIFUSION = 500
+LIMITE_VACIAS_POR_HORA = 5
+VENTANA_VACIAS = timedelta(hours=1)
 HORA_ARGENTINA = timezone(timedelta(hours=-3))
 
 DIVISIONES = {
@@ -474,6 +476,51 @@ def asegurar_esquema_monitor():
                 )
                 """
             )
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vacias_user_quota (
+                    telegram_user_id BIGINT PRIMARY KEY,
+                    requested_at TIMESTAMPTZ[] NOT NULL DEFAULT '{}'
+                )
+                """
+            )
+
+
+def reservar_consulta_vacias(user_id):
+    """Reserve a delegated lookup; return seconds to wait, or zero if admitted."""
+    with conectar_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO vacias_user_quota (telegram_user_id)
+                VALUES (%s) ON CONFLICT DO NOTHING
+                """,
+                (user_id,),
+            )
+            cur.execute(
+                """
+                SELECT requested_at FROM vacias_user_quota
+                WHERE telegram_user_id = %s FOR UPDATE
+                """,
+                (user_id,),
+            )
+            solicitudes = cur.fetchone()[0]
+            # Read the database clock after acquiring the row lock.
+            cur.execute("SELECT clock_timestamp()")
+            ahora = cur.fetchone()[0]
+            vigentes = [fecha for fecha in solicitudes if fecha > ahora - VENTANA_VACIAS]
+            if len(vigentes) >= LIMITE_VACIAS_POR_HORA:
+                restante = min(vigentes) + VENTANA_VACIAS - ahora
+                return restante.seconds + bool(restante.microseconds)
+            cur.execute(
+                """
+                UPDATE vacias_user_quota SET requested_at = %s
+                WHERE telegram_user_id = %s
+                """,
+                (vigentes + [ahora], user_id),
+            )
+            return 0
 
 
 def tiene_permiso_vacias(chat_id, user_id):
@@ -2859,7 +2906,10 @@ async def cambiar_permiso_vacias(update, context, permitir):
         await update.message.reply_text("No se pudo cambiar el permiso. Probá más tarde.")
         return
     if permitir:
-        await update.message.reply_text("✅ Permiso para /vacias activado solo en este grupo, hasta que lo revoques.")
+        await update.message.reply_text(
+            "✅ Permiso para /vacias activado solo en este grupo, hasta que lo revoques. "
+            f"Tope: {LIMITE_VACIAS_POR_HORA} consultas por usuario cada 60 minutos."
+        )
     else:
         await update.message.reply_text("🔒 Permiso para /vacias revocado en este grupo.")
 
@@ -2897,6 +2947,22 @@ async def mostrar_batallas_vacias(
                 "❌ Los minutos deben ser un número entero positivo."
             )
             return
+
+        if not es_admin(update):
+            try:
+                espera = await asyncio.to_thread(reservar_consulta_vacias, update.effective_user.id)
+            except Exception as error:
+                print("Error verificando límite de /vacias:", type(error).__name__, flush=True)
+                await update.message.reply_text("No pude verificar el límite de /vacias. Probá más tarde.")
+                return
+            if espera:
+                minutos_espera, segundos_espera = divmod(espera, 60)
+                tiempo = f"{minutos_espera} min {segundos_espera:02d} s" if minutos_espera else f"{segundos_espera} s"
+                await update.message.reply_text(
+                    f"Alcanzaste el límite de {LIMITE_VACIAS_POR_HORA} consultas de /vacias en 60 minutos. "
+                    f"Volvé a probar en {tiempo}."
+                )
+                return
 
         data = consultar_campanas()
         batallas = obtener_batallas_vacias(

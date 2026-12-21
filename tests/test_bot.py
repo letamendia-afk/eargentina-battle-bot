@@ -3,7 +3,7 @@ import sys
 import threading
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 telegram = types.ModuleType("telegram")
@@ -132,6 +132,52 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
             await route(self.update, self.context)
             callback.assert_not_awaited()
 
+    async def test_vacias_limits_delegated_lookups_for_the_same_user_across_groups(self):
+        route = bot.comando_restringido("vacias", bot.mostrar_batallas_vacias)
+        self.context.args = ["D3", "50"]
+        with (
+            patch.object(bot, "tiene_permiso_vacias", return_value=True),
+            patch.object(bot, "reservar_consulta_vacias", side_effect=[0] * 5 + [61]) as reserve,
+            patch.object(bot, "consultar_campanas", return_value=[]) as campaigns,
+        ):
+            for _ in range(5):
+                await route(self.update, self.context)
+            self.update.effective_chat = types.SimpleNamespace(id=-100002, type="group")
+            await route(self.update, self.context)
+
+        self.assertEqual(campaigns.call_count, 5)
+        self.assertEqual([call.args for call in reserve.call_args_list], [(12,)] * 6)
+        self.assertIn("5 consultas", self.reply.await_args.args[0])
+        self.assertIn("1 min 01 s", self.reply.await_args.args[0])
+
+    async def test_vacias_owner_and_invalid_arguments_do_not_use_quota(self):
+        route = bot.comando_restringido("vacias", bot.mostrar_batallas_vacias)
+        with (
+            patch.object(bot, "tiene_permiso_vacias", return_value=True),
+            patch.object(bot, "reservar_consulta_vacias") as reserve,
+            patch.object(bot, "consultar_campanas", return_value=[]) as campaigns,
+        ):
+            await route(self.update, self.context)
+            self.assertIn("Uso:", self.reply.await_args.args[0])
+            self.update.effective_user = types.SimpleNamespace(id=987654321)
+            self.context.args = ["D3", "50"]
+            await route(self.update, self.context)
+
+        reserve.assert_not_called()
+        campaigns.assert_called_once_with()
+
+    async def test_vacias_stops_if_database_cannot_confirm_quota(self):
+        route = bot.comando_restringido("vacias", bot.mostrar_batallas_vacias)
+        self.context.args = ["D3", "50"]
+        with (
+            patch.object(bot, "tiene_permiso_vacias", return_value=True),
+            patch.object(bot, "reservar_consulta_vacias", side_effect=RuntimeError),
+            patch.object(bot, "consultar_campanas") as campaigns,
+        ):
+            await route(self.update, self.context)
+        campaigns.assert_not_called()
+        self.assertIn("No pude verificar el límite", self.reply.await_args.args[0])
+
     async def test_only_owner_can_grant_and_revoke_vacias_by_reply(self):
         self.update.message.reply_to_message = types.SimpleNamespace(
             from_user=types.SimpleNamespace(id=12, is_bot=False)
@@ -237,6 +283,28 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
                     }),
                 ):
                     self.assertEqual(bot.obtener_config_monitor(2)["chat_id"], expected)
+
+
+class VaciasQuotaTest(unittest.TestCase):
+    def test_limit_does_not_extend_wait_and_expires_at_sixty_minutes(self):
+        now = datetime(2026, 12, 21, 16, tzinfo=timezone.utc)
+        cur = MagicMock()
+        conn = MagicMock()
+        conn.cursor.return_value.__enter__.return_value = cur
+        middle = [now - timedelta(minutes=m) for m in (50, 40, 30, 20)]
+        with patch.object(bot, "conectar_db") as connect:
+            connect.return_value.__enter__.return_value = conn
+            first = now - timedelta(hours=1) + timedelta(microseconds=1)
+            cur.fetchone.side_effect = [([first] + middle,), (now,)]
+            self.assertEqual(bot.reservar_consulta_vacias(12), 1)
+            self.assertEqual(cur.execute.call_count, 3)
+            self.assertIn("FOR UPDATE", cur.execute.call_args_list[1].args[0])
+
+            cur.reset_mock()
+            stale = now - timedelta(hours=1)
+            cur.fetchone.side_effect = [([stale] + middle,), (now,)]
+            self.assertEqual(bot.reservar_consulta_vacias(12), 0)
+            self.assertEqual(cur.execute.call_args.args[1], (middle + [now], 12))
 
 
 class CountryMonitorTest(unittest.IsolatedAsyncioTestCase):

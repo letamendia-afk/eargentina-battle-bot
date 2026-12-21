@@ -99,6 +99,11 @@ ON chat_country_preferences (monitored_country_id);
 CREATE INDEX IF NOT EXISTS idx_monitor_alert_state_updated
 ON monitor_alert_state (updated_at);
 
+CREATE TABLE IF NOT EXISTS vacias_user_quota (
+    telegram_user_id BIGINT PRIMARY KEY,
+    requested_at TIMESTAMPTZ[] NOT NULL DEFAULT '{}'
+);
+
 -- Example monitor (uncomment/adapt when provisioning a new country):
 -- INSERT INTO monitored_countries (erepublik_country_id, name, telegram_command)
 -- VALUES (27, 'Argentina', 'argentina')
