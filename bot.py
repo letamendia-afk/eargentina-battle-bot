@@ -1671,8 +1671,8 @@ def formatear_ordenes_difusion(
         pais = f"{bandera_pais(item['rival_id'])} {nombre_pais(item['rival_id'])}"
         if prioridad == -1:
             # Reorder the actual order, without adding an extra copy.
-            lineas.append(f"PRIO: {pais.upper()} - {orden}")
-            compactas.append(f"PRIO: {pais.upper()}: {orden}")
+            lineas.append(f"⚠️ PRIO: {pais.upper()} - {orden} ⚠️")
+            compactas.append(f"⚠️ PRIO: {pais.upper()}: {orden} ⚠️")
         else:
             lineas.append(f"{pais} — {orden}")
             compactas.append(f"{pais}: {orden}")
