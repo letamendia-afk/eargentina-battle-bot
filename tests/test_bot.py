@@ -40,6 +40,7 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
             patch.object(bot, "buscar_batallas_pais", return_value=[{"battle_id": 1, "rival_id": 64}]),
             patch.object(bot, "limpiar_ordenes_unicas"),
             patch.object(bot, "obtener_ordenes_unicas", return_value={}),
+            patch.object(bot, "obtener_prioridad_difusion", return_value=None),
             patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "PERDER"}),
         ):
             await bot.comando_restringido("difundir", bot.difundir_ordenes)(self.update, self.context)
@@ -56,6 +57,7 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
             patch.object(bot, "buscar_batallas_pais", return_value=[{"battle_id": 1, "rival_id": 64}]) as search,
             patch.object(bot, "limpiar_ordenes_unicas") as cleanup,
             patch.object(bot, "obtener_ordenes_unicas", return_value={}) as overrides,
+            patch.object(bot, "obtener_prioridad_difusion", return_value=64) as priority,
             patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "PERDER"}),
         ):
             await bot.comando_restringido("difundir", bot.difundir_ordenes)(self.update, self.context)
@@ -64,9 +66,38 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
         rules.assert_called_once_with(2)
         search.assert_called_once_with(campaigns.return_value, 9)
         overrides.assert_called_once_with(2)
+        priority.assert_called_once_with(2)
         preference.assert_not_called()
         cleanup.assert_not_called()
-        self.reply.assert_awaited_once_with("ORDENES\n🇨🇱 Chile — SE PIERDE")
+        self.reply.assert_awaited_once_with("ORDENES\nPRIO: 🇨🇱 CHILE - SE PIERDE")
+
+    async def test_priority_commands_only_owner_and_country_scoped(self):
+        route = bot.comando_restringido("prio", bot.prio)
+        clear = bot.comando_restringido("sinprio", bot.sinprio)
+        self.context.args = ["Chile"]
+        with (
+            patch.object(bot, "resolver_monitor_contexto", return_value=self.brazil) as monitor,
+            patch.object(bot, "guardar_setting") as save,
+            patch.object(bot, "obtener_prioridad_difusion", return_value=64) as read,
+        ):
+            await route(self.update, self.context)
+            self.context.args = []
+            await clear(self.update, self.context)
+            save.assert_not_called()
+            monitor.assert_not_called()
+            self.update.effective_user = types.SimpleNamespace(id=987654321)
+            self.context.args = ["Brazil"]
+            await route(self.update, self.context)
+            save.assert_not_called()
+            self.context.args = ["Chile"]
+            await route(self.update, self.context)
+            save.assert_called_once_with(2, "difusion_priority_country", 64)
+            self.context.args = []
+            await route(self.update, self.context)
+            read.assert_called_once_with(2)
+            self.assertIn("Chile", self.reply.await_args.args[0])
+            await clear(self.update, self.context)
+            save.assert_called_with(2, "difusion_priority_country", "")
 
     async def test_difundir_denies_unauthorized_group_and_member_private(self):
         callback = AsyncMock()
@@ -504,6 +535,36 @@ class BotHelpersTest(unittest.TestCase):
         self.assertTrue(lineas[:-1])
         self.assertEqual(set(lineas[:-1]), {"🇨🇱 Chile: SE PIERDE"})
         self.assertEqual(lineas[-1], f"... (+{30 - len(lineas[:-1])} ordenes)")
+
+    def test_priority_keeps_actual_objective_first_without_duplication(self):
+        batallas = [
+            {"rival_id": 10}, {"rival_id": 64}, {"rival_id": 11},
+        ]
+        with patch.object(bot, "datos_visuales_batalla", side_effect=[
+            {"objetivo": "PERDER"}, {"objetivo": "GANAR"}, {"objetivo": None},
+        ]):
+            texto = bot.formatear_ordenes_difusion(batallas, {}, rival_prioritario=64)
+        self.assertEqual(texto, "ORDENES\nPRIO: 🇨🇱 CHILE - SE GANA\n🇮🇹 Italy — SE PIERDE")
+
+    def test_priority_not_shown_when_no_order(self):
+        with patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": None}):
+            texto = bot.formatear_ordenes_difusion([{"rival_id": 64}], {}, rival_prioritario=64)
+        self.assertEqual(texto, "ORDENES\nNo hay órdenes activas.")
+
+    def test_priority_survives_compaction_and_truncation(self):
+        batallas = [{"rival_id": 10}] * 40 + [{"rival_id": 64}]
+        with patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "GANAR"}):
+            texto = bot.formatear_ordenes_difusion(batallas, {}, rival_prioritario=64)
+        self.assertLessEqual(len(texto), 500)
+        self.assertTrue(texto.startswith("PRIO: 🇨🇱 CHILE: SE GANA\n"))
+        self.assertEqual(texto.count("CHILE"), 1)
+
+    def test_priority_reads_persistent_country_setting(self):
+        with patch.object(bot, "obtener_setting", side_effect=["64", "", None, "bad", "999999"]) as read:
+            self.assertEqual(bot.obtener_prioridad_difusion(2), 64)
+            for _ in range(4):
+                self.assertIsNone(bot.obtener_prioridad_difusion(2))
+            read.assert_called_with(2, "difusion_priority_country")
 
     def test_formatear_ordenes_difusion_sin_ordenes(self):
         self.assertEqual(

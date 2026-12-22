@@ -145,7 +145,7 @@ El objetivo se calcula a partir de la orden guardada y del rol que tenga el paí
 
 Cualquier miembro puede usarlo en un grupo habilitado, para las órdenes del país autorizado de ese grupo. Por privado, el comando está reservado al dueño.
 
-Genera un texto compacto, listo para copiar y pegar en WhatsApp o en el juego. Incluye las batallas con una orden activa, la bandera y el nombre del rival, con la orden expresada como `SE GANA` o `SE PIERDE`. Intenta quedar en 280 caracteres: si el formato habitual no entra, omite el título y usa dos puntos para ahorrar espacio. Puede superar los 280 para conservar las órdenes; solo deja órdenes afuera si no entran en el máximo de 500 caracteres.
+Genera un texto compacto, listo para copiar y pegar en WhatsApp o en el juego. Si el dueño configuró una prioridad, las órdenes activas de ese rival aparecen primero con el prefijo `PRIO:`; no se duplican ni se modifica su objetivo. Incluye las batallas con una orden activa, la bandera y el nombre del rival, con la orden expresada como `SE GANA` o `SE PIERDE`. Intenta quedar en 280 caracteres: si el formato habitual no entra, omite el título y usa dos puntos para ahorrar espacio. Puede superar los 280 para conservar las órdenes; solo deja órdenes afuera si no entran en el máximo de 500 caracteres.
 
 ```text
 /difundir

@@ -725,6 +725,15 @@ def guardar_setting(monitor_id, key, value):
             )
 
 
+def obtener_prioridad_difusion(monitor_id):
+    valor = obtener_setting(monitor_id, "difusion_priority_country")
+    try:
+        rival_id = int(valor)
+    except (ValueError, TypeError):
+        return None
+    return rival_id if rival_id in PAISES else None
+
+
 def buscar_conflicto_destino(cur, monitor_id, chat_id):
     cur.execute(
         """
@@ -1632,6 +1641,8 @@ def formatear_ordenes_difusion(
     reglas_campania,
     ordenes_unicas=None,
     limite=MAX_TEXTO_DIFUSION,
+    *,
+    rival_prioritario=None,
 ):
     """Genera el texto corto para difundir por WhatsApp o eRepublik."""
     encabezado = "ORDENES"
@@ -1650,16 +1661,21 @@ def formatear_ordenes_difusion(
             visual["objetivo"],
             2,
         )
-        ordenadas.append((prioridad, item, visual))
+        es_prio = item["rival_id"] == rival_prioritario
+        ordenadas.append((-1 if es_prio else prioridad, item, visual))
 
     lineas = []
-    for _, item, visual in sorted(ordenadas, key=lambda valor: valor[0]):
+    compactas = []
+    for prioridad, item, visual in sorted(ordenadas, key=lambda valor: valor[0]):
         orden = "SE GANA" if visual["objetivo"] == "GANAR" else "SE PIERDE"
-        lineas.append(
-            f"{bandera_pais(item['rival_id'])} "
-            f"{nombre_pais(item['rival_id'])} — "
-            f"{orden}"
-        )
+        pais = f"{bandera_pais(item['rival_id'])} {nombre_pais(item['rival_id'])}"
+        if prioridad == -1:
+            # Reorder the actual order, without adding an extra copy.
+            lineas.append(f"PRIO: {pais.upper()} - {orden}")
+            compactas.append(f"PRIO: {pais.upper()}: {orden}")
+        else:
+            lineas.append(f"{pais} — {orden}")
+            compactas.append(f"{pais}: {orden}")
 
     if not lineas:
         return (encabezado + "\nNo hay órdenes activas.")[:limite]
@@ -1669,7 +1685,6 @@ def formatear_ordenes_difusion(
         return resultado
 
     # Los 280 caracteres son un objetivo, no una razón para omitir órdenes.
-    compactas = [": ".join(linea.rsplit(" — ", 1)) for linea in lineas]
     resultado = "\n".join(compactas)
     if len(resultado) <= limite:
         return resultado
@@ -2246,6 +2261,8 @@ AYUDA_DUENO = (
     "/orden &lt;país o ID&gt; defensor|atacante — Guarda una orden permanente para ese rival.\n"
     "Ejemplo: <code>/orden Chile defensor</code>\n"
     "/sinorden &lt;país o ID&gt; — Elimina la orden permanente de ese rival.\n"
+    "/prio Chile — Coloca primero las órdenes activas de ese rival en /difundir. Una prioridad por país seleccionado.\n"
+    "/prio — Consulta la prioridad; /sinprio — La quita sin cambiar las órdenes.\n"
     "<code>defensor</code>/<code>def</code> y <code>atacante</code>/<code>ataque</code> son opciones válidas.\n"
     "/ordenunica &lt;ID de batalla&gt; defensor|atacante — Cambia la orden solo para una batalla activa.\n"
     "Ejemplo: <code>/ordenunica 123456 atacante</code>\n"
@@ -2840,6 +2857,48 @@ async def mostrar_batallas(
         )
 
 
+async def prio(update, context):
+    if not es_admin(update):
+        await update.message.reply_text("🔒 Solo el dueño puede configurar la prioridad.")
+        return
+    try:
+        monitor = resolver_monitor_contexto(update)
+        if not context.args:
+            rival_id = obtener_prioridad_difusion(monitor["id"])
+            detalle = nombre_pais(rival_id) if rival_id is not None else "Ninguna"
+            await update.message.reply_text(f"Prioridad de {monitor['name']}: {detalle}")
+            return
+        nombre = " ".join(context.args)
+        rival_id = resolver_pais_orden(nombre)
+        if rival_id is None or rival_id == monitor["erepublik_country_id"]:
+            await update.message.reply_text("❌ Indicá un país rival válido. Ejemplo: /prio Chile")
+            return
+        guardar_setting(monitor["id"], "difusion_priority_country", rival_id)
+        await update.message.reply_text(
+            f"✅ Prioridad de {monitor['name']}: {nombre_pais(rival_id)}. "
+            "Aparecerá primero en /difundir cuando haya una batalla con orden activa."
+        )
+    except Exception as exc:
+        print("Error configurando prioridad:", type(exc).__name__, flush=True)
+        await update.message.reply_text("No pude configurar la prioridad. Probá más tarde.")
+
+
+async def sinprio(update, context):
+    if not es_admin(update):
+        await update.message.reply_text("🔒 Solo el dueño puede configurar la prioridad.")
+        return
+    if context.args:
+        await update.message.reply_text("Uso: /sinprio (quita la prioridad del país seleccionado).")
+        return
+    try:
+        monitor = resolver_monitor_contexto(update)
+        guardar_setting(monitor["id"], "difusion_priority_country", "")
+        await update.message.reply_text(f"✅ Prioridad de {monitor['name']} quitada. Las órdenes no cambian.")
+    except Exception as exc:
+        print("Error quitando prioridad:", type(exc).__name__, flush=True)
+        await update.message.reply_text("No pude quitar la prioridad. Probá más tarde.")
+
+
 async def difundir_ordenes(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -2865,6 +2924,7 @@ async def difundir_ordenes(
                 batallas,
                 reglas,
                 ordenes_unicas,
+                rival_prioritario=obtener_prioridad_difusion(monitor["id"]),
             )
         )
     except Exception as exc:
@@ -3469,6 +3529,8 @@ def main():
         ("sinordenunica", sinordenunica),
         ("ordenes", ordenes),
         ("difundir", difundir_ordenes),
+        ("prio", prio),
+        ("sinprio", sinprio),
         ("test", test),
         ("batallas", mostrar_batallas),
         ("vacias", mostrar_batallas_vacias),
