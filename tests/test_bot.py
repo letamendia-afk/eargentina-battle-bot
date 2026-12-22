@@ -69,7 +69,7 @@ class OwnerAccessTest(unittest.IsolatedAsyncioTestCase):
         priority.assert_called_once_with(2)
         preference.assert_not_called()
         cleanup.assert_not_called()
-        self.reply.assert_awaited_once_with("ORDENES\n⚠️ PRIO: 🇨🇱 CHILE - SE PIERDE ⚠️")
+        self.reply.assert_awaited_once_with("ORDENES\n\n⚠️ PRIO: 🇨🇱 CHILE - SE PIERDE ⚠️")
 
     async def test_priority_commands_only_owner_and_country_scoped(self):
         route = bot.comando_restringido("prio", bot.prio)
@@ -544,7 +544,7 @@ class BotHelpersTest(unittest.TestCase):
             {"objetivo": "PERDER"}, {"objetivo": "GANAR"}, {"objetivo": None},
         ]):
             texto = bot.formatear_ordenes_difusion(batallas, {}, rival_prioritario=64)
-        self.assertEqual(texto, "ORDENES\n⚠️ PRIO: 🇨🇱 CHILE - SE GANA ⚠️\n🇮🇹 Italy — SE PIERDE")
+        self.assertEqual(texto, "ORDENES\n\n⚠️ PRIO: 🇨🇱 CHILE - SE GANA ⚠️\n\n🇮🇹 Italy — SE PIERDE")
 
     def test_priority_not_shown_when_no_order(self):
         with patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": None}):
@@ -556,8 +556,23 @@ class BotHelpersTest(unittest.TestCase):
         with patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "GANAR"}):
             texto = bot.formatear_ordenes_difusion(batallas, {}, rival_prioritario=64)
         self.assertLessEqual(len(texto), 500)
-        self.assertTrue(texto.startswith("⚠️ PRIO: 🇨🇱 CHILE: SE GANA ⚠️\n"))
+        self.assertTrue(texto.startswith("⚠️ PRIO: 🇨🇱 CHILE: SE GANA ⚠️\n\n"))
         self.assertEqual(texto.count("CHILE"), 1)
+
+    def test_priority_blank_lines_match_sample(self):
+        rivales = ["Finland", "Egypt", "Greece", "France", "Indonesia",
+                   "Netherlands", "Uruguay", "Brazil", "Chile", "Nigeria", "Italy"]
+        batallas = [{"rival_id": bot.buscar_country_id(pais)} for pais in rivales]
+        visuales = [{"objetivo": "PERDER"}] * 6 + [{"objetivo": "GANAR"}] * 5
+        with patch.object(bot, "datos_visuales_batalla", side_effect=visuales):
+            texto = bot.formatear_ordenes_difusion(batallas, {}, rival_prioritario=10)
+        self.assertEqual(texto, "ORDENES\n\n⚠️ PRIO: 🇮🇹 ITALY - SE GANA ⚠️\n\n🇫🇮 Finland — SE PIERDE\n🇪🇬 Egypt — SE PIERDE\n🇬🇷 Greece — SE PIERDE\n🇫🇷 France — SE PIERDE\n🇮🇩 Indonesia — SE PIERDE\n🇳🇱 Netherlands — SE PIERDE\n🇺🇾 Uruguay — SE GANA\n🇧🇷 Brazil — SE GANA\n🇨🇱 Chile — SE GANA\n🇳🇬 Nigeria — SE GANA")
+        self.assertLessEqual(len(texto), 280)
+
+    def test_priority_alone_has_no_trailing_blank(self):
+        with patch.object(bot, "datos_visuales_batalla", return_value={"objetivo": "GANAR"}):
+            texto = bot.formatear_ordenes_difusion([{"rival_id": 64}], {}, rival_prioritario=64)
+        self.assertEqual(texto, "ORDENES\n\n⚠️ PRIO: 🇨🇱 CHILE - SE GANA ⚠️")
 
     def test_priority_reads_persistent_country_setting(self):
         with patch.object(bot, "obtener_setting", side_effect=["64", "", None, "bad", "999999"]) as read:

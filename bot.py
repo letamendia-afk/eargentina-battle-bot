@@ -1680,19 +1680,34 @@ def formatear_ordenes_difusion(
     if not lineas:
         return (encabezado + "\nNo hay órdenes activas.")[:limite]
 
-    resultado = "\n".join([encabezado, *lineas])
-    if len(resultado) <= min(OBJETIVO_TEXTO_DIFUSION, limite):
+    def unir_lineas(filas, incluir_encabezado=False):
+        partes = [encabezado] if incluir_encabezado else []
+        for fila in filas:
+            if partes:
+                anterior_es_prio = partes[-1].startswith("⚠️ PRIO:")
+                actual_es_prio = fila.startswith("⚠️ PRIO:")
+                if anterior_es_prio != actual_es_prio:
+                    partes.append("")
+            partes.append(fila)
+        return "\n".join(partes)
+
+    objetivo = min(OBJETIVO_TEXTO_DIFUSION, limite)
+    resultado = unir_lineas(lineas, incluir_encabezado=True)
+    if len(resultado) <= objetivo:
         return resultado
 
     # Los 280 caracteres son un objetivo, no una razón para omitir órdenes.
-    resultado = "\n".join(compactas)
+    resultado = unir_lineas(compactas, incluir_encabezado=True)
+    if lineas[0].startswith("⚠️ PRIO:") and len(resultado) <= objetivo:
+        return resultado
+    resultado = unir_lineas(compactas)
     if len(resultado) <= limite:
         return resultado
 
     for cantidad in range(len(compactas) - 1, -1, -1):
         restantes = len(compactas) - cantidad
         aviso = f"... (+{restantes} ordenes)"
-        resultado = "\n".join([*compactas[:cantidad], aviso])
+        resultado = unir_lineas([*compactas[:cantidad], aviso])
         if len(resultado) <= limite:
             return resultado
 
