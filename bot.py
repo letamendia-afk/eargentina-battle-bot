@@ -726,12 +726,13 @@ def guardar_setting(monitor_id, key, value):
 
 
 def obtener_prioridad_difusion(monitor_id):
-    valor = obtener_setting(monitor_id, "difusion_priority_country")
+    # Ignore legacy country-wide priorities: they cannot identify a past battle.
+    valor = obtener_setting(monitor_id, "difusion_priority_battle")
     try:
-        rival_id = int(valor)
+        battle_id = int(valor)
     except (ValueError, TypeError):
         return None
-    return rival_id if rival_id in PAISES else None
+    return battle_id if battle_id > 0 else None
 
 
 def buscar_conflicto_destino(cur, monitor_id, chat_id):
@@ -1642,7 +1643,7 @@ def formatear_ordenes_difusion(
     ordenes_unicas=None,
     limite=MAX_TEXTO_DIFUSION,
     *,
-    rival_prioritario=None,
+    batalla_prioritaria=None,
 ):
     """Genera el texto corto para difundir por WhatsApp o eRepublik."""
     encabezado = "ORDENES"
@@ -1661,7 +1662,7 @@ def formatear_ordenes_difusion(
             visual["objetivo"],
             2,
         )
-        es_prio = item["rival_id"] == rival_prioritario
+        es_prio = batalla_prioritaria is not None and item["battle_id"] == batalla_prioritaria
         ordenadas.append((-1 if es_prio else prioridad, item, visual))
 
     lineas = []
@@ -2276,8 +2277,8 @@ AYUDA_DUENO = (
     "/orden &lt;país o ID&gt; defensor|atacante — Guarda una orden permanente para ese rival.\n"
     "Ejemplo: <code>/orden Chile defensor</code>\n"
     "/sinorden &lt;país o ID&gt; — Elimina la orden permanente de ese rival.\n"
-    "/prio Chile — Coloca primero las órdenes activas de ese rival en /difundir. Una prioridad por país seleccionado.\n"
-    "/prio — Consulta la prioridad; /sinprio — La quita sin cambiar las órdenes.\n"
+    "/prio Chile — Prioriza solo la batalla activa actual contra Chile en /difundir. Si hay varias: /prio Chile <ID>.\n"
+    "/prio — Consulta la batalla prioritaria; /sinprio — La quita sin cambiar las órdenes.\n"
     "<code>defensor</code>/<code>def</code> y <code>atacante</code>/<code>ataque</code> son opciones válidas.\n"
     "/ordenunica &lt;ID de batalla&gt; defensor|atacante — Cambia la orden solo para una batalla activa.\n"
     "Ejemplo: <code>/ordenunica 123456 atacante</code>\n"
@@ -2879,19 +2880,46 @@ async def prio(update, context):
     try:
         monitor = resolver_monitor_contexto(update)
         if not context.args:
-            rival_id = obtener_prioridad_difusion(monitor["id"])
-            detalle = nombre_pais(rival_id) if rival_id is not None else "Ninguna"
+            battle_id = obtener_prioridad_difusion(monitor["id"])
+            detalle = "Ninguna"
+            if battle_id is not None:
+                batallas = buscar_batallas_pais(consultar_campanas(), monitor["erepublik_country_id"])
+                seleccion = next((item for item in batallas if item["battle_id"] == battle_id), None)
+                if seleccion is not None:
+                    detalle = f"{nombre_pais(seleccion['rival_id'])}, batalla {battle_id}"
+                else:
+                    detalle = "Ninguna (la batalla anterior ya no figura activa)"
             await update.message.reply_text(f"Prioridad de {monitor['name']}: {detalle}")
             return
-        nombre = " ".join(context.args)
-        rival_id = resolver_pais_orden(nombre)
+        args = list(context.args)
+        battle_id_solicitado = None
+        if len(args) > 1 and args[-1].isdigit():
+            battle_id_solicitado = int(args.pop())
+        rival_id = resolver_pais_orden(" ".join(args))
         if rival_id is None or rival_id == monitor["erepublik_country_id"]:
             await update.message.reply_text("❌ Indicá un país rival válido. Ejemplo: /prio Chile")
             return
-        guardar_setting(monitor["id"], "difusion_priority_country", rival_id)
+        batallas = buscar_batallas_pais(consultar_campanas(), monitor["erepublik_country_id"])
+        candidatas = [item for item in batallas if item["rival_id"] == rival_id]
+        if battle_id_solicitado is not None:
+            candidatas = [item for item in candidatas if item["battle_id"] == battle_id_solicitado]
+        if not candidatas:
+            await update.message.reply_text(
+                f"❌ No encontré una batalla activa coincidente contra {nombre_pais(rival_id)}. "
+                "La prioridad no cambió."
+            )
+            return
+        if len(candidatas) > 1:
+            opciones = "\n".join(f"/prio {' '.join(args)} {item['battle_id']}" for item in candidatas)
+            await update.message.reply_text(
+                f"Hay varias batallas activas contra {nombre_pais(rival_id)}. Elegí una:\n{opciones}"
+            )
+            return
+        battle_id = candidatas[0]["battle_id"]
+        guardar_setting(monitor["id"], "difusion_priority_battle", battle_id)
         await update.message.reply_text(
-            f"✅ Prioridad de {monitor['name']}: {nombre_pais(rival_id)}. "
-            "Aparecerá primero en /difundir cuando haya una batalla con orden activa."
+            f"✅ Prioridad de {monitor['name']}: {nombre_pais(rival_id)}, batalla {battle_id}. "
+            "Aparecerá primero en /difundir si tiene una orden activa, solo hasta que termine esta batalla."
         )
     except Exception as exc:
         print("Error configurando prioridad:", type(exc).__name__, flush=True)
@@ -2907,7 +2935,7 @@ async def sinprio(update, context):
         return
     try:
         monitor = resolver_monitor_contexto(update)
-        guardar_setting(monitor["id"], "difusion_priority_country", "")
+        guardar_setting(monitor["id"], "difusion_priority_battle", "")
         await update.message.reply_text(f"✅ Prioridad de {monitor['name']} quitada. Las órdenes no cambian.")
     except Exception as exc:
         print("Error quitando prioridad:", type(exc).__name__, flush=True)
@@ -2939,7 +2967,7 @@ async def difundir_ordenes(
                 batallas,
                 reglas,
                 ordenes_unicas,
-                rival_prioritario=obtener_prioridad_difusion(monitor["id"]),
+                batalla_prioritaria=obtener_prioridad_difusion(monitor["id"]),
             )
         )
     except Exception as exc:
