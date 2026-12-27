@@ -1,0 +1,29 @@
+name: Bot watchdog
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17,47 * * * *"
+
+# Separate from the bot's concurrency group: merely checking must not cancel it.
+concurrency:
+  group: eargentina-bot-watchdog
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verificar ejecución y recuperar si falta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -u scripts/github_lifecycle.py

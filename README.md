@@ -77,7 +77,9 @@ Una alerta se genera cuando cambia el conjunto de elementos que están fuera del
 
 ## GitHub Actions
 
-El workflow se puede iniciar manualmente y también se relanza de forma programada. Usa una regla de concurrencia para evitar dos instancias del bot haciendo polling simultáneamente.
+El workflow `eArgentina Battle Bot` se inicia manualmente o al publicar cambios relevantes en `main`. A las cinco horas desde que arranca su supervisor, solicita un reemplazo por `workflow_dispatch` con el token temporal de GitHub Actions. Conserva el proceso actual hasta que GitHub inicia el relevo; su grupo de concurrencia cancela la ejecución anterior para evitar dos instancias haciendo polling. Si falla la solicitud, reintenta al minuto mientras aún dispone de tiempo.
+
+El workflow independiente `Bot watchdog` revisa cada media hora (minutos 17 y 47 UTC) si hay una ejecución activa o pendiente. Solo solicita un arranque cuando no encuentra ninguna y el workflow del bot está habilitado. GitHub puede demorar los horarios o el arranque del runner, por lo que no garantiza continuidad sin interrupciones. El watchdog no cancela una ejecución sana. Para detener el servicio deliberadamente, deshabilitá ambos workflows antes de cancelar el job activo; de otro modo, el watchdog puede recuperarlo.
 
 ## Portabilidad
 

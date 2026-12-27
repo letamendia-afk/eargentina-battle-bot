@@ -11,9 +11,8 @@ on:
       - "schema.sql"
       - "tests/**"
       - "scripts/run_bot.py"
+      - "scripts/github_lifecycle.py"
       - ".github/workflows/bot.yml"
-  schedule:
-    - cron: "17 */5 * * *"
 
 concurrency:
   group: eargentina-country-monitor
@@ -23,10 +22,15 @@ jobs:
   bot:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: write
 
     steps:
       - name: Descargar código
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Configurar Python
         uses: actions/setup-python@v5
@@ -41,6 +45,7 @@ jobs:
 
       - name: Ejecutar bot
         env:
+          GH_TOKEN: ${{ github.token }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           EREPUBLIK_COOKIE: ${{ secrets.EREPUBLIK_COOKIE }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

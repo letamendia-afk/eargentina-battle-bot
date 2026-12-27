@@ -31,6 +31,30 @@ class BotSupervisorTest(unittest.TestCase):
             self.assertEqual(marker.read_text(), "xxxx")
             self.assertEqual(code, 7)
 
+    def test_renewal_is_requested_once_without_stopping_worker(self):
+        calls = []
+        def renew():
+            calls.append(time.monotonic())
+            return True
+        code = supervise(
+            [sys.executable, "-c", "import time, sys; time.sleep(0.9); sys.exit(78)"],
+            renew=renew, renew_after=0.05, renew_retry=0.01,
+        )
+        self.assertEqual(code, 78)
+        self.assertEqual(len(calls), 1)
+
+    def test_failed_renewal_retries_then_stops_dispatching(self):
+        calls = []
+        def renew():
+            calls.append(time.monotonic())
+            return len(calls) > 1
+        code = supervise(
+            [sys.executable, "-c", "import time, sys; time.sleep(0.9); sys.exit(78)"],
+            renew=renew, renew_after=0.05, renew_retry=0.01,
+        )
+        self.assertEqual(code, 78)
+        self.assertEqual(len(calls), 2)
+
     @unittest.skipUnless(os.name == "posix", "GitHub uses a Linux runner")
     def test_job_cancellation_stops_child_without_restarting_it(self):
         with tempfile.TemporaryDirectory() as folder:
